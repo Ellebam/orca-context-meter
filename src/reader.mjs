@@ -317,7 +317,8 @@ export async function modelCatalog(root) {
     const cache = JSON.parse(await readFile(path, 'utf8'))
     models = Object.values(cache ?? {}).flatMap((provider) => Object.entries(provider?.models ?? {}))
   } catch {
-    models = []
+    // A read during Hermes' write fails, and the file can then keep that size and time, so nothing is kept.
+    return NO_CATALOG
   }
   const catalog = { size: info.size, mtimeMs: info.mtimeMs, models, windows: new Map() }
   catalogs.set(path, catalog)
@@ -380,7 +381,9 @@ async function hermesQuery(dbPath, sql, deadline) {
 async function hermesStore(root, sinceSeconds, deadline) {
   if (!root) return { rows: [], complete: true }
   const dbPath = resolve(root, 'state.db')
-  if (!(await stat(dbPath).catch(() => null))?.isFile()) return { rows: [], complete: true }
+  const info = await byDeadline(stat(dbPath).catch(() => null), deadline)
+  if (info === LATE) return { rows: [], complete: false }
+  if (!info?.isFile()) return { rows: [], complete: true }
   const probe = await hermesQuery(dbPath, HERMES_PROBE, deadline)
   if (probe.rows.length === 0) return probe
   const has = new Set(probe.rows.map((row) => row.name))
@@ -393,9 +396,9 @@ async function hermesStore(root, sinceSeconds, deadline) {
     : 'm.id >= coalesce((select max(id) from messages where session_id = s.id and _compressed_summary = 1), 0)'
   const prompts = [
     ...(has.has('table.system_prompts') && has.has('sessions.system_prompt_hash') ? ['sp.prompt'] : []),
-    ...(has.has('sessions.system_prompt') ? ['s.system_prompt'] : []),
-    "''"
+    ...(has.has('sessions.system_prompt') ? ['s.system_prompt'] : [])
   ]
+  const promptChars = prompts.length > 0 ? `length(coalesce(${prompts.join(', ')}, ''))` : '0'
   const prompt = prompts.includes('sp.prompt') ? 'left join system_prompts sp on sp.hash = s.system_prompt_hash' : ''
   // A rotating compaction ends its segment with 'compression' and goes on in a child that keeps the source.
   // A delegated, branched or reset child names its parent in a marker instead and owns no pane.
@@ -414,7 +417,7 @@ async function hermesStore(root, sinceSeconds, deadline) {
   const since = Math.floor(Date.now() / 1000 - sinceSeconds)
   const sql = [
     `select s.id, s.model, s.cwd, s.git_branch, s.title, ${activity} as last_activity_at,`,
-    `  length(coalesce(${prompts.join(', ')})) + coalesce((select sum(${sent})`,
+    `  ${promptChars} + coalesce((select sum(${sent})`,
     `    from messages m where m.session_id = s.id and ${carried}), 0) as chars,`,
     '  (select count(*) from messages m where m.session_id = s.id and m._compressed_summary = 1) as compactions',
     `from sessions s ${prompt}`,
@@ -450,12 +453,21 @@ export function hermesSessions(rows, agents, catalog) {
   const panes = agents.filter((agent) => agent.client === 'hermes')
   if (panes.length === 0) return []
   const taken = new Set()
-  return panes.map(({ path, real, name }) => {
+  const found = new Map()
+  // A worktree nested inside a checkout, as Orca lays them out, picks before the checkout around it.
+  const depth = (pane) => (pane.real ?? pane.path ?? '').length
+  const deepest = [...panes.keys()].sort((a, b) => depth(panes[b]) - depth(panes[a]))
+  for (const index of deepest) {
+    const { path, real } = panes[index]
     const row = rows.find((candidate) => !taken.has(candidate.id) && inside(candidate.cwd, real ?? path))
-    if (!row) return unmeasured([{ client: 'hermes', path, name }])[0]
-    taken.add(row.id)
-    return hermesSession(row, name, catalog)
-  })
+    if (row) {
+      taken.add(row.id)
+      found.set(index, row)
+    }
+  }
+  return panes.map(({ path, name }, index) =>
+    found.has(index) ? hermesSession(found.get(index), name, catalog) : unmeasured([{ client: 'hermes', path, name }])[0]
+  )
 }
 
 /** The same rows for the panes Orca lists, read from the store this machine keeps. `complete` is false when it ran out of time. */

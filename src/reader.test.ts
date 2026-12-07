@@ -124,7 +124,7 @@ test('live mode shows each sidebar agent once, from its main session, never a su
   assert.deepEqual((await readLive({ roots, agents: [] })).sessions, [], 'no live agent, no row')
 })
 
-test('a Hermes pane takes the newest session in its worktree that no other pane took', () => {
+test('a Hermes pane takes the newest session in its worktree that no other pane took, a nested worktree first', () => {
   const row = (id: string, source: string, minutesAgo: number, extra = {}) => ({
     id,
     source,
@@ -155,6 +155,10 @@ test('a Hermes pane takes the newest session in its worktree that no other pane 
   assert.deepEqual(sessions[1].context, { current: null, peak: null, window: null, source: null }, 'no size, no estimate')
   assert.deepEqual([sessions[2].context.current, sessions[2].compactions.count], [null, 0])
   assert.deepEqual(hermesSessions(rows, [], null), [], 'no pane, no row')
+  // The checkout pane comes first, but the newer session belongs to the worktree inside it.
+  const nested = [row('h-feat', 'cli', 1, { cwd: '/repo/.worktrees/feat' }), row('h-repo', 'cli', 5, { cwd: '/repo' })]
+  const outer = hermesSessions(nested, [{ client: 'hermes', path: '/repo', name: 'repo' }, { client: 'hermes', path: '/repo/.worktrees/feat', name: 'feat' }], null)
+  assert.deepEqual(outer.map((s) => s.sessionId), ['h-repo', 'h-feat'])
 })
 
 const NOW = Math.floor(Date.now() / 1000)
@@ -229,6 +233,11 @@ test('a Hermes estimate counts the prompt and the active messages of the current
   )
   const older = await readSessions({ roots: { claude: none, codex: none, hermes: legacy }, sinceSeconds: 3600 })
   assert.deepEqual(older.sessions.map((s) => [s.sessionId, s.context.current]), [['legacy', 400]])
+
+  const bare = hermesHome([{ id: 'bare' }], [{ session_id: 'bare', content: text('a', 400) }], { legacy: true })
+  execFileSync('sqlite3', [join(bare, 'state.db'), 'alter table sessions drop column system_prompt'])
+  const promptless = await readSessions({ roots: { claude: none, codex: none, hermes: bare }, sinceSeconds: 3600 })
+  assert.deepEqual(promptless.sessions.map((s) => [s.sessionId, s.context.current]), [['bare', 100]], 'a store without a prompt column')
 })
 
 test('a Hermes pane finds its session through a symlink past newer crons and one-shot runs, and a spent deadline leaves it unmeasured', async () => {
@@ -280,17 +289,20 @@ test('the command line refuses an endless window and reads a Hermes root that lo
   assert.deepEqual(JSON.parse(option.stdout).sessions.map((s: { sessionId: string; context: { current: number } }) => [s.sessionId, s.context.current]), [['dashed', 100]])
 })
 
-test('a Hermes scan keeps to its deadline while it resolves paths and reads the model cache', async () => {
+test('a Hermes scan keeps to its deadline while it checks the store, resolves paths and reads the model cache, and rereads a cache it failed to read', async () => {
   const root = hermesHome([{ id: 'main', model: 'vendor/model-x' }], [{ session_id: 'main', content: 'x'.repeat(4000) }])
   writeFileSync(join(root, 'models_dev_cache.json'), JSON.stringify({ vendor: { models: { 'model-x': { limit: { context: 64000 } } } } }))
   const panes = [{ client: 'hermes', path: '/work/app', name: 'app' }]
   // A slow network mount answers long after the panel gave up.
-  const hang = (name: 'realpath' | 'readFile') => {
+  const hang = (name: 'stat' | 'realpath' | 'readFile') => {
     mock.restoreAll()
     mock.method(fsp, name, (path: string) => new Promise((done) => setTimeout(done, 5000, name === 'realpath' ? path : '{}').unref()))
     syncBuiltinESMExports()
   }
   try {
+    hang('stat')
+    const store = await hermesRows(panes, root, { deadline: Date.now() + 1000 })
+    assert.deepEqual([store.complete, store.sessions[0].context.current], [false, null])
     hang('realpath')
     const started = Date.now()
     const paths = await hermesRows(panes, root, { deadline: started + 1000 })
@@ -299,6 +311,17 @@ test('a Hermes scan keeps to its deadline while it resolves paths and reads the 
     hang('readFile')
     const cache = await hermesRows(panes, root, { deadline: Date.now() + 1000 })
     assert.deepEqual([cache.complete, cache.sessions[0].context.current, cache.sessions[0].context.window], [false, 1000, null], 'totals without a window')
+    // A read that fails while Hermes writes the cache is tried again, even when the file keeps its size and time.
+    mock.restoreAll()
+    mock.method(fsp, 'readFile', async () => {
+      throw new Error('busy')
+    })
+    syncBuiltinESMExports()
+    writeFileSync(join(root, 'models_dev_cache.json'), JSON.stringify({ vendor: { models: { 'model-x': { limit: { context: 128000 } } } } }))
+    assert.equal((await hermesRows(panes, root)).sessions[0].context.window, null)
+    mock.restoreAll()
+    syncBuiltinESMExports()
+    assert.equal((await hermesRows(panes, root)).sessions[0].context.window, 128000)
   } finally {
     mock.restoreAll()
     syncBuiltinESMExports()
