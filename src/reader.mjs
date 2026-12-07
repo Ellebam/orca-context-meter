@@ -580,7 +580,7 @@ async function newestFirst(paths) {
 }
 
 /**
- * agy's own index of the current conversation per workspace, newest transcript first, as [workspace, log].
+ * agy's own index of the current conversation per workspace, as `{ workspace, path, info }` newest transcript first.
  * Orca exposes no conversation per pane, so this index is the only link from a pane to its log.
  */
 async function agyLogs(root) {
