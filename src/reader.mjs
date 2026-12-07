@@ -2,10 +2,10 @@
 // Totals stay with Orca's own usage view, so nothing here sums tokens or stores anything.
 // Dependency-free so the same file runs in the plugin worker, as a command and over SSH.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const SCHEMA = 1
@@ -44,7 +44,7 @@ export function defaultRoots(home = homedir()) {
   return {
     claude: join(home, '.claude', 'projects'),
     codex: join(home, '.codex', 'sessions'),
-    hermes: join(home, '.hermes', 'state.db')
+    hermes: join(home, '.hermes')
   }
 }
 
@@ -212,10 +212,10 @@ export async function readSessions({ sinceSeconds = DAY_SECONDS, roots = default
     if (info?.isFile() && info.mtimeMs >= cutoff) recent.push({ client, log, info })
   }
   const answer = await readLogs(recent, deadline)
-  const cachePath = roots.hermes ? join(dirname(roots.hermes), 'models_dev_cache.json') : null
-  for (const row of (await hermesStore(roots.hermes, sinceSeconds)).filter(isOwn)) {
-    answer.sessions.push(hermesSession(row, null, cachePath))
-  }
+  const store = await hermesStore(roots.hermes, sinceSeconds, deadline)
+  answer.complete &&= store.complete
+  const catalog = await modelCatalog(roots.hermes)
+  for (const row of store.rows.filter(isOwn)) answer.sessions.push(hermesSession(row, null, catalog))
   answer.sessions.sort((a, b) => String(b.lastActivity).localeCompare(String(a.lastActivity)))
   return answer
 }
@@ -295,32 +295,39 @@ export function unmeasured(agents) {
   return agents.map(({ client, path, name }) => ({ ...fresh(client, name), workspace: basename(path), name }))
 }
 
-/** The published window of a model id, from Hermes' own models.dev cache; null when it carries none. */
-const windows = new Map()
-const catalogs = new Map()
-
 /** The id without the aggregator prefix or the routing suffix: neither is part of the model's name. */
 function plainModel(model) {
   return model.toLowerCase().split('/').pop().replace(/:[a-z0-9-]+$/, '')
 }
 
-function modelsCache(cachePath) {
-  if (catalogs.has(cachePath)) return catalogs.get(cachePath)
+const catalogs = new Map()
+const NO_CATALOG = { models: [], windows: new Map() }
+
+/** Hermes' models.dev cache, reread when its size or time changes, so a cache Hermes writes later is seen. */
+export async function modelCatalog(root) {
+  if (!root) return NO_CATALOG
+  const path = join(root, 'models_dev_cache.json')
+  const info = await stat(path).catch(() => null)
+  if (!info?.isFile()) return NO_CATALOG
+  const known = catalogs.get(path)
+  if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) return known
   let models = []
   try {
-    const cache = JSON.parse(readFileSync(cachePath, 'utf8'))
+    const cache = JSON.parse(await readFile(path, 'utf8'))
     models = Object.values(cache ?? {}).flatMap((provider) => Object.entries(provider?.models ?? {}))
   } catch {
     models = []
   }
-  catalogs.set(cachePath, models)
-  return models
+  const catalog = { size: info.size, mtimeMs: info.mtimeMs, models, windows: new Map() }
+  catalogs.set(path, catalog)
+  return catalog
 }
 
-function publishedWindow(model, cachePath) {
-  if (!model || !cachePath) return null
-  if (windows.has(model)) return windows.get(model)
-  const models = modelsCache(cachePath)
+/** The published window of a model id in that catalog; null when it carries none. */
+function publishedWindow(model, catalog) {
+  if (!model || !catalog) return null
+  if (catalog.windows.has(model)) return catalog.windows.get(model)
+  const { models } = catalog
   const exact = models.find(([id, entry]) => id === model && Number.isFinite(entry?.limit?.context))
   let window = exact ? exact[1].limit.context : null
   if (window === null) {
@@ -334,37 +341,72 @@ function publishedWindow(model, cachePath) {
     }
     window = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
   }
-  windows.set(model, window)
+  catalog.windows.set(model, window)
   return window
 }
 
-/**
- * Hermes' session store, read-only and one query deep: the figures and the title, never message text.
- * `chars` counts from the last compaction onwards, which is what the model is actually carrying.
- */
-async function hermesStore(dbPath, sinceSeconds) {
-  if (!dbPath || !existsSync(dbPath)) return []
-  const since = Math.floor(Date.now() / 1000) - sinceSeconds
-  const sql = [
-    'select id, source, parent_session_id, model, cwd, git_branch, title, last_activity_at,',
-    "  (select sum(length(coalesce(content, ''))) from messages m where m.session_id = s.id",
-    '    and m.id >= coalesce((select max(id) from messages where session_id = s.id and _compressed_summary = 1), 0)) as chars,',
-    '  (select count(*) from messages m where m.session_id = s.id and m._compressed_summary = 1) as compactions',
-    `from sessions s where s.last_activity_at >= ${since} and s.archived = 0`,
-    `order by s.last_activity_at desc limit ${HERMES_ROWS}`
-  ].join('\n')
-  const { code, stdout } = await run('sqlite3', ['-readonly', '-json', dbPath, sql], { deadlineMs: ORCA_DEADLINE_MS })
-  if (code !== 0 || !stdout.trim()) return []
+/** Columns that newer Hermes versions add; an older store is read without them. */
+const HERMES_PROBE = [
+  "select 'messages.' || name as name from pragma_table_info('messages')",
+  "union all select 'sessions.' || name from pragma_table_info('sessions')",
+  "union all select 'table.' || name from sqlite_master where type = 'table' and name = 'system_prompts'"
+].join('\n')
+
+/** One sqlite3 query, read-only, as JSON rows, within the time left; `complete` is false when it ran out. */
+async function hermesQuery(dbPath, sql, deadline) {
+  const budget = deadline - Date.now()
+  if (budget <= 0) return { rows: [], complete: false }
+  // The path is absolute, so sqlite3 never reads it as an option.
+  const { code, stdout, timedOut } = await run('sqlite3', ['-readonly', '-json', dbPath, sql], { deadlineMs: budget })
+  if (timedOut) return { rows: [], complete: false }
+  if (code !== 0 || !stdout.trim()) return { rows: [], complete: true }
   try {
     const rows = JSON.parse(stdout)
-    return Array.isArray(rows) ? rows : []
+    return { rows: Array.isArray(rows) ? rows : [], complete: true }
   } catch {
-    return []
+    return { rows: [], complete: true }
   }
 }
 
+/**
+ * Hermes' session store, read-only: the figures and the title, never message text.
+ * `chars` is the system prompt plus the active messages, which is what the model is actually carrying.
+ */
+async function hermesStore(root, sinceSeconds, deadline) {
+  if (!root) return { rows: [], complete: true }
+  const dbPath = resolve(root, 'state.db')
+  if (!(await stat(dbPath).catch(() => null))?.isFile()) return { rows: [], complete: true }
+  const probe = await hermesQuery(dbPath, HERMES_PROBE, deadline)
+  if (probe.rows.length === 0) return probe
+  const has = new Set(probe.rows.map((row) => row.name))
+  // A rewind marks rows inactive and /compress keeps a protected head before its summary. Without the
+  // column, the summary row is the best known start of the context.
+  const carried = has.has('messages.active')
+    ? 'm.active = 1'
+    : 'm.id >= coalesce((select max(id) from messages where session_id = s.id and _compressed_summary = 1), 0)'
+  const prompts = [
+    ...(has.has('table.system_prompts') && has.has('sessions.system_prompt_hash') ? ['sp.prompt'] : []),
+    ...(has.has('sessions.system_prompt') ? ['s.system_prompt'] : []),
+    "''"
+  ]
+  const prompt = prompts.includes('sp.prompt') ? 'left join system_prompts sp on sp.hash = s.system_prompt_hash' : ''
+  // A session opened before its first turn has no activity yet, only its start.
+  const activity = 'coalesce(s.last_activity_at, s.started_at)'
+  const since = Math.floor(Date.now() / 1000 - sinceSeconds)
+  const sql = [
+    `select s.id, s.source, s.parent_session_id, s.model, s.cwd, s.git_branch, s.title, ${activity} as last_activity_at,`,
+    `  length(coalesce(${prompts.join(', ')})) + coalesce((select sum(length(coalesce(m.content, '')))`,
+    `    from messages m where m.session_id = s.id and ${carried}), 0) as chars,`,
+    '  (select count(*) from messages m where m.session_id = s.id and m._compressed_summary = 1) as compactions',
+    `from sessions s ${prompt}`,
+    `where ${activity} >= ${since} and s.archived = 0`,
+    `order by ${activity} desc limit ${HERMES_ROWS}`
+  ].join('\n')
+  return hermesQuery(dbPath, sql, deadline)
+}
+
 /** A store row as a session; the title is the name, because a folder repeats itself down the list. */
-function hermesSession(row, name, cachePath) {
+function hermesSession(row, name, catalog) {
   const chars = Number.isFinite(row.chars) ? row.chars : null
   const current = chars === null ? null : Math.round(chars / HERMES_CHARS_PER_TOKEN)
   const title = typeof row.title === 'string' && row.title.trim() ? row.title.trim() : null
@@ -372,49 +414,50 @@ function hermesSession(row, name, cachePath) {
     client: 'hermes',
     sessionId: typeof row.id === 'string' && row.id ? row.id : (name ?? 'hermes'),
     model: typeof row.model === 'string' && row.model ? row.model : null,
-    ...(title && { name: title }),
+    ...((title ?? name) && { name: title ?? name }),
     workspace: typeof row.cwd === 'string' && row.cwd ? basename(row.cwd) : null,
     branch: typeof row.git_branch === 'string' && row.git_branch ? row.git_branch : null,
     lastActivity: Number.isFinite(row.last_activity_at) ? new Date(row.last_activity_at * 1000).toISOString() : null,
-    context: { current, peak: current, window: publishedWindow(row.model, cachePath), source: 'estimate' },
+    context: { current, peak: current, window: publishedWindow(row.model, catalog), source: current === null ? null : 'estimate' },
     compactions: { count: Number.isFinite(row.compactions) ? row.compactions : 0, auto: 0, manual: 0 }
   }
-}
-
-/** A subagent runs inside a main session and a cron owns no pane: neither is an agent of the sidebar. */
-function isOwn(row) {
-  return !row.parent_session_id && row.source !== 'subagent'
 }
 
 // A cron or a chat adapter owns no pane, so only an interactive session can be a pane's own.
 const INTERACTIVE = new Set(['local', 'cli', 'tui', 'desktop', 'gui', 'oneshot'])
 
+/** A subagent runs inside a main session and a cron or chat adapter owns no pane: none is an agent of the sidebar. */
+function isOwn(row) {
+  return !row.parent_session_id && INTERACTIVE.has(row.source)
+}
+
 /**
  * One row per Hermes pane: the newest session inside that worktree, taken, so no two panes share one.
  */
-export function hermesSessions(rows, agents, cachePath) {
+export function hermesSessions(rows, agents, catalog) {
   const panes = agents.filter((agent) => agent.client === 'hermes')
   if (panes.length === 0) return []
   const own = rows.filter(isOwn)
-  const usable = own.some((row) => INTERACTIVE.has(row.source)) ? own.filter((row) => INTERACTIVE.has(row.source)) : own
-  if (usable.length === 0) return unmeasured(panes)
   const taken = new Set()
-  return panes.map(({ path, name }) => {
-    const row = usable.find((candidate) => !taken.has(candidate.id) && inside(candidate.cwd, path))
+  return panes.map(({ path, real, name }) => {
+    const row = own.find((candidate) => !taken.has(candidate.id) && inside(candidate.cwd, real ?? path))
     if (!row) return unmeasured([{ client: 'hermes', path, name }])[0]
     taken.add(row.id)
-    return hermesSession(row, name, cachePath)
+    return hermesSession(row, name, catalog)
   })
 }
 
-/** The same rows for the panes Orca lists, read from the store this machine keeps. */
-export async function hermesRows(agents, dbPath, { sinceSeconds = HERMES_SINCE_SECONDS } = {}) {
+/** The same rows for the panes Orca lists, read from the store this machine keeps. `complete` is false when it ran out of time. */
+export async function hermesRows(agents, root, { sinceSeconds = HERMES_SINCE_SECONDS, deadline = Date.now() + SCAN_DEADLINE_MS } = {}) {
   const panes = agents.filter((agent) => agent.client === 'hermes')
-  if (panes.length === 0) return []
-  const rows = await hermesStore(dbPath, sinceSeconds)
-  if (rows.length === 0) return unmeasured(panes)
-  const cachePath = dbPath ? join(dirname(dbPath), 'models_dev_cache.json') : null
-  return hermesSessions(rows, panes, cachePath)
+  if (panes.length === 0) return { sessions: [], complete: true }
+  const store = await hermesStore(root, sinceSeconds, deadline)
+  if (store.rows.length === 0) return { sessions: unmeasured(panes), complete: store.complete }
+  // Both sides compare as real paths, so a pane under a symlink such as macOS /var still finds its session.
+  const real = (path) => (typeof path === 'string' ? realpath(path).catch(() => path) : path)
+  const rows = await Promise.all(store.rows.map(async (row) => ({ ...row, cwd: await real(row.cwd) })))
+  const resolved = await Promise.all(panes.map(async (pane) => ({ ...pane, real: await real(pane.path) })))
+  return { sessions: hermesSessions(rows, resolved, await modelCatalog(root)), complete: store.complete }
 }
 
 /** The first record of a log, which names its folder and whether it is a subagent. Never changes. */
@@ -484,8 +527,10 @@ export async function readLive({ roots = defaultRoots(), agents, sinceSeconds = 
   const live = agents ?? (await liveAgents())
   if (!live) return { ...(await readSessions({ roots, sinceSeconds })), live: false }
   const deadline = Date.now() + SCAN_DEADLINE_MS
-  const answer = await readLogs(await liveFiles(live.filter((agent) => agent.client !== 'hermes'), roots), deadline)
-  answer.sessions.push(...(await hermesRows(live, roots.hermes, { sinceSeconds: HERMES_SINCE_SECONDS })))
+  const answer = await readLogs(await liveFiles(live.filter((agent) => Boolean(CLIENTS[agent.client])), roots), deadline)
+  const hermes = await hermesRows(live, roots.hermes, { deadline })
+  answer.complete &&= hermes.complete
+  answer.sessions.push(...hermes.sessions)
   return { ...answer, live: true }
 }
 
@@ -495,18 +540,22 @@ export function expandHome(path, home = homedir()) {
   return path.startsWith('~/') ? join(home, path.slice(2)) : path
 }
 
-/** Runs a command with a hard deadline; `code` is null when it was killed or could not start. */
+/** Runs a command with a hard deadline; `code` is null when it was killed or could not start, `timedOut` when killed. */
 function run(command, args, { input = '', env = process.env, deadlineMs }) {
   const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'], env })
   const chunks = []
   child.stdout.on('data', (chunk) => chunks.push(chunk))
   child.stdin.on('error', () => {})
   child.stdin.end(input)
-  const timer = setTimeout(() => child.kill('SIGKILL'), deadlineMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    child.kill('SIGKILL')
+  }, deadlineMs)
   return new Promise((resolve) => {
     const done = (code) => {
       clearTimeout(timer)
-      resolve({ code, stdout: Buffer.concat(chunks).toString('utf8') })
+      resolve({ code, stdout: Buffer.concat(chunks).toString('utf8'), timedOut })
     }
     child.on('error', () => done(null))
     child.on('close', done)
@@ -561,7 +610,7 @@ function parseArgs(argv) {
     else if (flag === '--hermes-root') args.roots.hermes = value
     else throw new Error(`unknown option ${flag}`)
   }
-  if (!(args.sinceSeconds > 0)) throw new Error('--since needs a positive number of seconds')
+  if (!(Number.isFinite(args.sinceSeconds) && args.sinceSeconds > 0)) throw new Error('--since needs a positive number of seconds')
   return args
 }
 

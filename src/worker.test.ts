@@ -39,3 +39,13 @@ test('the status bar shows the three fullest agents, each yellow from 70% and re
   assert.equal(statusOf({ hosts: [{ host: 'local', sessions: [session('docs', 96000, 1000000, 0)] }] }).length, 1)
   assert.equal(statusOf({ hosts: [{ host: 'local', sessions: [] }] })[0].text, 'No agents')
 })
+
+test('a Hermes title stays whole in the status bar, while a workspace name still ends at its number', () => {
+  const hermes = (name: string, current: number) => ({ ...session(name, current, 1000000, 0), client: 'hermes' })
+  const sessions = [hermes('2026-11-14 Refactor checkout', 500000), hermes('Fix issue-42-timeout in worker', 400000), session('api-142-limits', 300000, 1000000, 0)]
+  assert.deepEqual(statusOf({ hosts: [{ host: 'local', sessions }] }).map((item) => item.text), [
+    '50% 2026-11-14 Refactor checkout',
+    '40% Fix issue-42-timeout in worker',
+    '30% api-142'
+  ])
+})

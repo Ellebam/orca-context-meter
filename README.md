@@ -15,7 +15,7 @@ An [Orca](https://onorca.dev) plugin that shows how full each coding agent's con
 - **Fullest first.** Context as a share of the window, with the token count in brackets, `51% (512k)`. On a
   tie, more compactions come first.
 - **Hermes counts the conversation.** Hermes keeps no per-turn usage figure, so its size is estimated from the
-  text of the session since the last compaction (about four characters per token) and shown as
+  text Hermes still sends, its system prompt and active messages (about four characters per token), and shown as
   `3% (48k)`. The window comes from Hermes' own models.dev cache when it has the model; without it the row
   shows the token count alone.
 - **Compactions beside it.** An agent that keeps compacting stands out.
@@ -58,21 +58,23 @@ and sends its reader on standard input, so nothing is installed there. That work
 - that host's key is already in your known hosts,
 - login needs no prompt. The plugin's worker does not see your SSH agent, so name an `IdentityFile` without a
   passphrase, or the `IdentityAgent` of your key manager, in that `Host` entry,
-- the machine has Node.js 20 or later.
+- the machine has Node.js 20 or later, and `sqlite3` for its Hermes agents.
 
 Otherwise its agents still show, with `–` for their figures and the reason above the list.
 
 ## Where the figures come from
 
 The plugin asks Orca for its sidebar (`orca worktree ps`, `orca-ide` on Linux, and `--environment` for each
-pairing) and reads, for each agent, the newest main session log of that tool in that worktree. If Orca cannot
-answer, the panel says so and shows the last 24 hours instead. From the logs it keeps only numbers, names and times. Message text never leaves
-the parser.
+pairing) and reads, for each agent, the newest main session log of that tool in that worktree, or for Hermes the
+newest interactive session in that worktree from its session store. If Orca cannot answer, the panel says so and
+shows the last 24 hours instead. From the logs and the store it keeps only numbers, names and times. Message text
+never leaves the parser.
 
 | Client | Logs | Context | Compactions |
 |---|---|---|---|
 | Claude Code | `~/.claude/projects/*/*.jsonl` | input, cache read and cache creation tokens of the latest main-chain request. After a compaction, its `postTokens` until the next request. The logs do not record the window, so it follows Orca's own rule: a `[1m]` or bare first-party `claude-` model runs 1M, a gateway model 200k, and a context past 200k is 1M | `compact_boundary` records, with their trigger |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `total_tokens` of the latest `token_count` event against `model_context_window` | `compacted` records |
+| Hermes | `~/.hermes/state.db`, read with `sqlite3 -readonly` | an estimate from the system prompt and active messages, about four characters per token, against the window in `~/.hermes/models_dev_cache.json`. Cron, chat adapter and subagent sessions never count | compression summary messages |
 
 Subagent records never count toward their parent, and each Codex subagent log gets its own row. A value the log
 does not state stays unknown, never zero.
@@ -93,13 +95,14 @@ It prints one JSON document with `"schema": 1`, a `sessions` list and, for a rem
 ## Permissions
 
 - **Runs its own code in a separate Node.js process** with your user account's access, to read the agent logs,
-  ask Orca's command line for its sidebar and run `ssh`. It asks for nothing else.
+  ask Orca's command line for its sidebar, run `ssh`, and run `sqlite3` read-only on Hermes' session store. It
+  asks for nothing else.
 
 ## Develop
 
 ```sh
 orca plugin validate .
-orca plugin test .            # the reader on the sample logs in test-data/, and the panel
+orca plugin test .            # the reader on the sample logs in test-data/, and the panel; Hermes tests need sqlite3
 orca plugin check .           # renders the panel from the invented sessions in src/panel.check.ts
 orca plugin dev watch .       # loads this folder into Orca and reloads on save
 ```
