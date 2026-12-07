@@ -1,0 +1,2 @@
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:06Z","model":"model-agy-other","input_tokens":700,"cache_read_tokens":0,"output_tokens":10,"content":"MESSAGE-TEXT-NEVER-OUTPUT","thinking":"MESSAGE-TEXT-NEVER-OUTPUT","tool_calls":[]}
+{"step_index":2,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-01-01T00:00:07Z","input_tokens":200,"cache_read_tokens":2800,"output_tokens":10,"content":"MESSAGE-TEXT-NEVER-OUTPUT"}

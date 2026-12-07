@@ -19,7 +19,7 @@ const NEVER = 'MESSAGE-TEXT-NEVER-OUTPUT'
 function samples() {
   const dir = mkdtempSync(join(tmpdir(), 'context-meter-'))
   cpSync(SAMPLES, dir, { recursive: true })
-  return { claude: join(dir, 'claude'), codex: join(dir, 'codex') }
+  return { claude: join(dir, 'claude'), codex: join(dir, 'codex'), antigravity: join(dir, 'antigravity') }
 }
 
 test('figures follow each client record and carry no message text', async () => {
@@ -88,14 +88,16 @@ test("Orca's sidebar gives one agent per live main pane of a supported client, w
       { path: '/w/api-12-fix', displayName: 'api-12-fix', agents: [pane('codex'), pane('codex', { parentPaneKey: 'p1' })] },
       { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false })] },
       { path: '/w/old', displayName: 'old', isArchived: true, agents: [pane('codex')] },
-      { path: '/w/other', agents: [pane('gemini'), pane('claude'), pane('hermes')] }
+      { path: '/w/other', agents: [pane('gemini'), pane('claude'), pane('hermes')] },
+      { path: '/w/site', displayName: 'site-5', agents: [pane('antigravity'), pane('antigravity', { parentPaneKey: 'p2' })] }
     ]
   }
   assert.deepEqual(agentsFrom(result), [
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
     { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
     { client: 'claude', path: '/w/other', name: 'other' },
-    { client: 'hermes', path: '/w/other', name: 'other' }
+    { client: 'hermes', path: '/w/other', name: 'other' },
+    { client: 'antigravity', path: '/w/site', name: 'site-5' }
   ])
   assert.deepEqual(agentsFrom(null), [])
   const [row] = unmeasured([{ client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' }])
@@ -328,4 +330,29 @@ test('a Hermes scan keeps to its deadline while it checks the store, resolves pa
     mock.restoreAll()
     syncBuiltinESMExports()
   }
+})
+
+test('an agy pane reads the conversation agy names for its worktree, and its figures follow the pane model', async () => {
+  const roots = samples()
+  // The unlisted conversation is the newest on disk, so only agy's own index keeps it out.
+  const later = new Date(Date.now() + 60000)
+  utimesSync(join(roots.antigravity, 'brain/agy-newer/.system_generated/logs/transcript_full.jsonl'), later, later)
+  const pane = (name: string) => ({ client: 'antigravity', path: `/work/${name}`, name })
+  // Two panes share one worktree, one index entry names a path instead of a conversation, one worktree has none.
+  const agents = [pane('agy-task'), pane('agy-task'), pane('agy-other'), pane('agy-escape'), pane('agy-none')]
+  const answer = await readLive({ roots, agents })
+  assert.ok(!JSON.stringify(answer).includes(NEVER), 'message text reached the output')
+  const rows = answer.sessions.map((s) => [s.name, s.sessionId, s.model, s.context.current, s.context.peak, s.context.window, s.compactions.count])
+  // A plan-mode worker request never replaces the pane's figure, a compaction raises the peak and leaves the
+  // size unknown until the next request, and a model outside the window table keeps its window unknown.
+  assert.deepEqual(rows, [
+    ['agy-task', 'agy-sample', 'gemini-4-neon-high', 1500, 8000, 1048576, 1],
+    ['agy-task', 'agy-task', null, null, null, null, 0],
+    ['agy-other', 'agy-other', 'model-agy-other', null, 3000, null, 1],
+    ['agy-escape', 'agy-escape', null, null, null, null, 0],
+    ['agy-none', 'agy-none', null, null, null, null, 0]
+  ])
+  assert.equal(answer.sessions[0].lastActivity, '2026-01-01T00:00:05Z')
+  const missing = await readLive({ roots: { ...roots, antigravity: join(roots.antigravity, 'missing') }, agents: [pane('agy-task')] })
+  assert.deepEqual(missing.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'no agy data keeps the row')
 })

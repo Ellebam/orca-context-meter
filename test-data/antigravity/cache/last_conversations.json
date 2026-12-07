@@ -1,0 +1,5 @@
+{
+  "/work/agy-task": "agy-sample",
+  "/work/agy-other": "agy-other",
+  "/work/agy-escape": "x/../agy-newer"
+}

@@ -8,10 +8,10 @@
 
 An [Orca](https://onorca.dev) plugin that shows how full each coding agent's context is, at a glance.
 
-- **One row per agent in Orca's sidebar.** Every live Claude Code, Codex and Hermes agent, idle ones included, on
-  this machine and on every Orca you have paired. Closed and sleeping agents, subagents and review threads stay
-  out. Each row carries its tool's logo and, for Claude Code and Codex, Orca's workspace name up to the first
-  number, so `api-142-rate-limits` reads `api-142`; a Hermes row carries its session title instead.
+- **One row per agent in Orca's sidebar.** Every live Claude Code, Codex, Hermes and Antigravity (`agy`) agent, idle
+  ones included, on this machine and on every Orca you have paired. Closed and sleeping agents, subagents and review
+  threads stay out. Each row carries its tool's logo and, for Claude Code, Codex and Antigravity, Orca's workspace name
+  up to the first number, so `api-142-rate-limits` reads `api-142`; a Hermes row carries its session title instead.
 - **Fullest first.** Context as a share of the window, with the token count in brackets, `51% (512k)`. On a
   tie, more compactions come first.
 - **Hermes counts the conversation.** Hermes keeps no per-turn usage figure, so its size is estimated from the
@@ -76,9 +76,11 @@ never leaves the parser.
 | Claude Code | `~/.claude/projects/*/*.jsonl` | input, cache read and cache creation tokens of the latest main-chain request. After a compaction, its `postTokens` until the next request. The logs do not record the window, so it follows Orca's own rule: a `[1m]` or bare first-party `claude-` model runs 1M, a gateway model 200k, and a context past 200k is 1M | `compact_boundary` records, with their trigger |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `total_tokens` of the latest `token_count` event against `model_context_window` | `compacted` records |
 | Hermes | `~/.hermes/state.db`, read with `sqlite3 -readonly` | an estimate from the system prompt and active messages with their tool calls, about four characters per token, against the window in `~/.hermes/models_dev_cache.json`. After a rotating compaction, the newest segment counts. Cron, chat adapter, one-shot and subagent sessions never count | compression summary messages |
+| Antigravity | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`, the conversation that agy's `cache/last_conversations.json` names for the worktree | input and cache read tokens of the latest request. Requests of plan-mode helper (`-worker-`) models do not count. The logs do not record the window. agy reports 1,048,576 (1M) for its Gemini models, so those run 1M, and other models show tokens only | `CHECKPOINT` records |
 
 Subagent records never count toward their parent, and each Codex subagent log gets its own row. A value the log
-does not state stays unknown, never zero.
+does not state stays unknown, never zero. Antigravity rows come only from Orca's sidebar, so the 24-hour view and
+`--since` show Claude Code and Codex.
 
 ## From a terminal
 
