@@ -337,9 +337,15 @@ test('an agy pane reads the conversation agy names for its worktree, and its fig
   // The unlisted conversation is the newest on disk, so only agy's own index keeps it out.
   const later = new Date(Date.now() + 60000)
   utimesSync(join(roots.antigravity, 'brain/agy-newer/.system_generated/logs/transcript_full.jsonl'), later, later)
+  // A worktree inside agy-task has the newer conversation, so only the deeper worktree keeps it.
+  const index = join(roots.antigravity, 'cache/last_conversations.json')
+  writeFileSync(index, JSON.stringify({ ...JSON.parse(readFileSync(index, 'utf8')), '/work/agy-task/inner': 'agy-inner' }))
+  utimesSync(join(roots.antigravity, 'brain/agy-inner/.system_generated/logs/transcript.jsonl'), later, later)
   const pane = (name: string) => ({ client: 'antigravity', path: `/work/${name}`, name })
-  // Two panes share one worktree, one index entry names a path instead of a conversation, one worktree has none.
-  const agents = [pane('agy-task'), pane('agy-task'), pane('agy-other'), pane('agy-escape'), pane('agy-none')]
+  // Two panes share one worktree, one worktree sits inside another, one index entry names a path instead of a
+  // conversation, one worktree has none.
+  const inner = { client: 'antigravity', path: '/work/agy-task/inner', name: 'inner' }
+  const agents = [pane('agy-task'), pane('agy-task'), inner, pane('agy-other'), pane('agy-escape'), pane('agy-none')]
   const answer = await readLive({ roots, agents })
   assert.ok(!JSON.stringify(answer).includes(NEVER), 'message text reached the output')
   const rows = answer.sessions.map((s) => [s.name, s.sessionId, s.model, s.context.current, s.context.peak, s.context.window, s.compactions.count])
@@ -348,6 +354,7 @@ test('an agy pane reads the conversation agy names for its worktree, and its fig
   assert.deepEqual(rows, [
     ['agy-task', 'agy-sample', 'gemini-4-neon-high', 1500, 8000, 1048576, 1],
     ['agy-task', 'agy-task', null, null, null, null, 0],
+    ['inner', 'agy-inner', 'gemini-4-neon-high', 2000, 2000, 1048576, 0],
     ['agy-other', 'agy-other', 'model-agy-other', null, 3000, null, 1],
     ['agy-escape', 'agy-escape', null, null, null, null, 0],
     ['agy-none', 'agy-none', null, null, null, null, 0]
@@ -355,4 +362,18 @@ test('an agy pane reads the conversation agy names for its worktree, and its fig
   assert.equal(answer.sessions[0].lastActivity, '2026-01-01T00:00:05Z')
   const missing = await readLive({ roots: { ...roots, antigravity: join(roots.antigravity, 'missing') }, agents: [pane('agy-task')] })
   assert.deepEqual(missing.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'no agy data keeps the row')
+  // From the third clock read on, the scan deadline has passed: the live scan reads one log, the 24-hour scan none.
+  const now = Date.now
+  let reads = 0
+  Date.now = () => now() + (reads++ > 1 ? 1e9 : 0)
+  try {
+    const late = await readLive({ roots: samples(), agents: [pane('agy-task'), pane('agy-other'), pane('agy-none')] })
+    assert.deepEqual([late.complete, late.sessions.map((s) => [s.name, s.context.current])],
+      [false, [['agy-task', 1500], ['agy-other', null], ['agy-none', null]]], 'a scan out of time keeps every live row')
+    reads = 0
+    const past = await readSessions({ roots: samples() })
+    assert.deepEqual([past.complete, past.sessions.length], [false, 1], 'a scan out of time adds no unread past session')
+  } finally {
+    Date.now = now
+  }
 })

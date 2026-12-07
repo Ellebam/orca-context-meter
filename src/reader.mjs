@@ -266,7 +266,8 @@ export async function readSessions({ sinceSeconds = DAY_SECONDS, roots = default
 async function readLogs(logs, deadline) {
   const answer = { schema: SCHEMA, host: 'local', generatedAt: new Date().toISOString(), complete: true, malformed: 0, sessions: [] }
   for (const { client, log, info, worktree, name } of logs) {
-    const result = log ? await readFileFrom(client, log, info, deadline).catch(() => null) : null
+    // Past the deadline no log is read: a live agent keeps its row with unknown figures, a past session has none.
+    const result = log && answer.complete ? await readFileFrom(client, log, info, deadline).catch(() => null) : null
     if (result) {
       answer.complete &&= result.complete
       answer.malformed += result.entry.malformed
@@ -274,7 +275,6 @@ async function readLogs(logs, deadline) {
     const session = result?.entry.session ?? (name ? fresh(client, name) : null)
     if (!session) continue
     answer.sessions.push(withWindow({ ...session, ...(worktree && { workspace: basename(worktree) }), ...(name && { name }) }))
-    if (result && !result.complete) break
   }
   return answer
 }
@@ -624,7 +624,9 @@ async function liveFiles(agents, roots) {
       const names = await readdir(dir).catch(() => [])
       logs.push(...(await newestFirst(names.filter((n) => n.endsWith('.jsonl')).map((n) => join(dir, n)))).slice(0, count))
     } else if (client === 'antigravity') {
-      logs.push(...agyIndex.filter((log) => inside(log.workspace, path)))
+      // Orca nests worktrees inside their checkout, so a conversation belongs to the deepest live worktree around it.
+      const deeper = [...wanted.values()].filter((w) => w.path !== path && inside(w.path, path))
+      logs.push(...agyIndex.filter((log) => inside(log.workspace, path) && !deeper.some((w) => inside(log.workspace, w.path))))
     } else {
       for (const log of codexLogs) {
         if (logs.length === count) break
