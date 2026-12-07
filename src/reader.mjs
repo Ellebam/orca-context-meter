@@ -452,22 +452,19 @@ function hermesSession(row, name, catalog) {
 export function hermesSessions(rows, agents, catalog) {
   const panes = agents.filter((agent) => agent.client === 'hermes')
   if (panes.length === 0) return []
+  const roots = panes.map((pane) => pane.real ?? pane.path)
   const taken = new Set()
-  const found = new Map()
-  // A worktree nested inside a checkout, as Orca lays them out, picks before the checkout around it.
-  const depth = (pane) => (pane.real ?? pane.path ?? '').length
-  const deepest = [...panes.keys()].sort((a, b) => depth(panes[b]) - depth(panes[a]))
-  for (const index of deepest) {
-    const { path, real } = panes[index]
-    const row = rows.find((candidate) => !taken.has(candidate.id) && inside(candidate.cwd, real ?? path))
-    if (row) {
-      taken.add(row.id)
-      found.set(index, row)
-    }
-  }
-  return panes.map(({ path, name }, index) =>
-    found.has(index) ? hermesSession(found.get(index), name, catalog) : unmeasured([{ client: 'hermes', path, name }])[0]
-  )
+  return panes.map(({ path, name }, index) => {
+    const root = roots[index]
+    // A session in a worktree nested inside this checkout, as Orca lays them out, belongs to that worktree's pane.
+    const nested = roots.filter((other) => other !== root && inside(other, root))
+    const row = rows.find(
+      (candidate) => !taken.has(candidate.id) && inside(candidate.cwd, root) && !nested.some((other) => inside(candidate.cwd, other))
+    )
+    if (!row) return unmeasured([{ client: 'hermes', path, name }])[0]
+    taken.add(row.id)
+    return hermesSession(row, name, catalog)
+  })
 }
 
 /** The same rows for the panes Orca lists, read from the store this machine keeps. `complete` is false when it ran out of time. */

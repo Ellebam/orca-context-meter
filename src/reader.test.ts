@@ -155,10 +155,12 @@ test('a Hermes pane takes the newest session in its worktree that no other pane 
   assert.deepEqual(sessions[1].context, { current: null, peak: null, window: null, source: null }, 'no size, no estimate')
   assert.deepEqual([sessions[2].context.current, sessions[2].compactions.count], [null, 0])
   assert.deepEqual(hermesSessions(rows, [], null), [], 'no pane, no row')
-  // The checkout pane comes first, but the newer session belongs to the worktree inside it.
-  const nested = [row('h-feat', 'cli', 1, { cwd: '/repo/.worktrees/feat' }), row('h-repo', 'cli', 5, { cwd: '/repo' })]
-  const outer = hermesSessions(nested, [{ client: 'hermes', path: '/repo', name: 'repo' }, { client: 'hermes', path: '/repo/.worktrees/feat', name: 'feat' }], null)
-  assert.deepEqual(outer.map((s) => s.sessionId), ['h-repo', 'h-feat'])
+  // The checkout pane comes first, but the newer sessions belong to the worktree inside it.
+  const feat = [row('h-feat', 'cli', 1, { cwd: '/repo/.worktrees/feat' }), row('h-feat-old', 'cli', 2, { cwd: '/repo/.worktrees/feat' })]
+  const nestedPanes = [{ client: 'hermes', path: '/repo', name: 'repo' }, { client: 'hermes', path: '/repo/.worktrees/feat', name: 'feat' }]
+  const nested = (list: typeof rows) => hermesSessions(list, nestedPanes, null).map((s) => s.sessionId)
+  assert.deepEqual(nested([...feat, row('h-repo', 'cli', 5, { cwd: '/repo' })]), ['h-repo', 'h-feat'])
+  assert.deepEqual(nested(feat), ['repo', 'h-feat'], 'the checkout without its own session stays unmeasured')
 })
 
 const NOW = Math.floor(Date.now() / 1000)
