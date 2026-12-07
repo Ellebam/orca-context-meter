@@ -214,8 +214,9 @@ export async function readSessions({ sinceSeconds = DAY_SECONDS, roots = default
   const answer = await readLogs(recent, deadline)
   const store = await hermesStore(roots.hermes, sinceSeconds, deadline)
   answer.complete &&= store.complete
-  const catalog = await modelCatalog(roots.hermes)
-  for (const row of store.rows.filter(isOwn)) answer.sessions.push(hermesSession(row, null, catalog))
+  const catalog = await byDeadline(modelCatalog(roots.hermes), deadline)
+  answer.complete &&= catalog !== LATE
+  for (const row of store.rows) answer.sessions.push(hermesSession(row, null, catalog === LATE ? null : catalog))
   answer.sessions.sort((a, b) => String(b.lastActivity).localeCompare(String(a.lastActivity)))
   return answer
 }
@@ -345,6 +346,10 @@ function publishedWindow(model, catalog) {
   return window
 }
 
+// Only a session a person types into owns a pane: not a cron, a chat adapter, a one-shot run or a subagent.
+const INTERACTIVE = ['local', 'cli', 'tui', 'desktop', 'gui']
+const FORK_MARKERS = ['_delegate_from', '_branched_from', '_reset_from']
+
 /** Columns that newer Hermes versions add; an older store is read without them. */
 const HERMES_PROBE = [
   "select 'messages.' || name as name from pragma_table_info('messages')",
@@ -370,7 +375,7 @@ async function hermesQuery(dbPath, sql, deadline) {
 
 /**
  * Hermes' session store, read-only: the figures and the title, never message text.
- * `chars` is the system prompt plus the active messages, which is what the model is actually carrying.
+ * `chars` is the system prompt plus the active messages and their tool calls, which is what the model is carrying.
  */
 async function hermesStore(root, sinceSeconds, deadline) {
   if (!root) return { rows: [], complete: true }
@@ -379,6 +384,8 @@ async function hermesStore(root, sinceSeconds, deadline) {
   const probe = await hermesQuery(dbPath, HERMES_PROBE, deadline)
   if (probe.rows.length === 0) return probe
   const has = new Set(probe.rows.map((row) => row.name))
+  // An assistant turn can carry its whole message as tool-call arguments.
+  const sent = `length(coalesce(m.content, ''))${has.has('messages.tool_calls') ? " + length(coalesce(m.tool_calls, ''))" : ''}`
   // A rewind marks rows inactive and /compress keeps a protected head before its summary. Without the
   // column, the summary row is the best known start of the context.
   const carried = has.has('messages.active')
@@ -390,16 +397,29 @@ async function hermesStore(root, sinceSeconds, deadline) {
     "''"
   ]
   const prompt = prompts.includes('sp.prompt') ? 'left join system_prompts sp on sp.hash = s.system_prompt_hash' : ''
+  // A rotating compaction ends its segment with 'compression' and goes on in a child that keeps the source.
+  // A delegated, branched or reset child names its parent in a marker instead and owns no pane.
+  const config = "case when json_valid(s.model_config) then s.model_config else '{}' end"
+  const unmarked = has.has('sessions.model_config')
+    ? FORK_MARKERS.map((marker) => ` and json_extract(${config}, '$.${marker}') is null`).join('')
+    : ''
+  const lineage = has.has('sessions.end_reason')
+    ? [
+        "coalesce(s.end_reason, '') != 'compression'",
+        `(s.parent_session_id is null or (exists (select 1 from sessions p where p.id = s.parent_session_id and p.end_reason = 'compression')${unmarked}))`
+      ]
+    : ['s.parent_session_id is null']
   // A session opened before its first turn has no activity yet, only its start.
   const activity = 'coalesce(s.last_activity_at, s.started_at)'
   const since = Math.floor(Date.now() / 1000 - sinceSeconds)
   const sql = [
-    `select s.id, s.source, s.parent_session_id, s.model, s.cwd, s.git_branch, s.title, ${activity} as last_activity_at,`,
-    `  length(coalesce(${prompts.join(', ')})) + coalesce((select sum(length(coalesce(m.content, '')))`,
+    `select s.id, s.model, s.cwd, s.git_branch, s.title, ${activity} as last_activity_at,`,
+    `  length(coalesce(${prompts.join(', ')})) + coalesce((select sum(${sent})`,
     `    from messages m where m.session_id = s.id and ${carried}), 0) as chars,`,
     '  (select count(*) from messages m where m.session_id = s.id and m._compressed_summary = 1) as compactions',
     `from sessions s ${prompt}`,
-    `where ${activity} >= ${since} and s.archived = 0`,
+    `where ${activity} >= ${since} and s.archived = 0 and s.source in (${INTERACTIVE.map((source) => `'${source}'`).join(', ')})`,
+    ...lineage.map((clause) => `  and ${clause}`),
     `order by ${activity} desc limit ${HERMES_ROWS}`
   ].join('\n')
   return hermesQuery(dbPath, sql, deadline)
@@ -423,24 +443,15 @@ function hermesSession(row, name, catalog) {
   }
 }
 
-// A cron or a chat adapter owns no pane, so only an interactive session can be a pane's own.
-const INTERACTIVE = new Set(['local', 'cli', 'tui', 'desktop', 'gui', 'oneshot'])
-
-/** A subagent runs inside a main session and a cron or chat adapter owns no pane: none is an agent of the sidebar. */
-function isOwn(row) {
-  return !row.parent_session_id && INTERACTIVE.has(row.source)
-}
-
 /**
  * One row per Hermes pane: the newest session inside that worktree, taken, so no two panes share one.
  */
 export function hermesSessions(rows, agents, catalog) {
   const panes = agents.filter((agent) => agent.client === 'hermes')
   if (panes.length === 0) return []
-  const own = rows.filter(isOwn)
   const taken = new Set()
   return panes.map(({ path, real, name }) => {
-    const row = own.find((candidate) => !taken.has(candidate.id) && inside(candidate.cwd, real ?? path))
+    const row = rows.find((candidate) => !taken.has(candidate.id) && inside(candidate.cwd, real ?? path))
     if (!row) return unmeasured([{ client: 'hermes', path, name }])[0]
     taken.add(row.id)
     return hermesSession(row, name, catalog)
@@ -455,9 +466,32 @@ export async function hermesRows(agents, root, { sinceSeconds = HERMES_SINCE_SEC
   if (store.rows.length === 0) return { sessions: unmeasured(panes), complete: store.complete }
   // Both sides compare as real paths, so a pane under a symlink such as macOS /var still finds its session.
   const real = (path) => (typeof path === 'string' ? realpath(path).catch(() => path) : path)
-  const rows = await Promise.all(store.rows.map(async (row) => ({ ...row, cwd: await real(row.cwd) })))
-  const resolved = await Promise.all(panes.map(async (pane) => ({ ...pane, real: await real(pane.path) })))
-  return { sessions: hermesSessions(rows, resolved, await modelCatalog(root)), complete: store.complete }
+  const paths = await byDeadline(
+    Promise.all([
+      Promise.all(store.rows.map(async (row) => ({ ...row, cwd: await real(row.cwd) }))),
+      Promise.all(panes.map(async (pane) => ({ ...pane, real: await real(pane.path) })))
+    ]),
+    deadline
+  )
+  if (paths === LATE) return { sessions: unmeasured(panes), complete: false }
+  // A late model cache leaves the totals without a window.
+  const catalog = await byDeadline(modelCatalog(root), deadline)
+  return { sessions: hermesSessions(...paths, catalog === LATE ? null : catalog), complete: store.complete && catalog !== LATE }
+}
+
+const LATE = Symbol('late')
+
+/** The value of `work`, or LATE when the deadline passes first. */
+async function byDeadline(work, deadline) {
+  let timer
+  const late = new Promise((done) => {
+    timer = setTimeout(done, Math.max(0, deadline - Date.now()), LATE)
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** The first record of a log, which names its folder and whether it is a subagent. Never changes. */

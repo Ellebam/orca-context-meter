@@ -15,9 +15,9 @@ An [Orca](https://onorca.dev) plugin that shows how full each coding agent's con
 - **Fullest first.** Context as a share of the window, with the token count in brackets, `51% (512k)`. On a
   tie, more compactions come first.
 - **Hermes counts the conversation.** Hermes keeps no per-turn usage figure, so its size is estimated from the
-  text Hermes still sends, its system prompt and active messages (about four characters per token), and shown as
-  `3% (48k)`. The window comes from Hermes' own models.dev cache when it has the model; without it the row
-  shows the token count alone.
+  text Hermes still sends, its system prompt and active messages with their tool calls (about four characters
+  per token), and shown as `3% (48k)`. The window comes from Hermes' own models.dev cache when it has the model;
+  without it the row shows the token count alone.
 - **Compactions beside it.** An agent that keeps compacting stands out.
 - **Always in view.** The status bar shows the three fullest agents, such as `73% infra-31`, each yellow from
   70% and red from 90%. Hover any of them for the ranking of all agents, click to show or hide the right
@@ -58,9 +58,10 @@ and sends its reader on standard input, so nothing is installed there. That work
 - that host's key is already in your known hosts,
 - login needs no prompt. The plugin's worker does not see your SSH agent, so name an `IdentityFile` without a
   passphrase, or the `IdentityAgent` of your key manager, in that `Host` entry,
-- the machine has Node.js 20 or later, and `sqlite3` for its Hermes agents.
+- the machine has Node.js 20 or later.
 
-Otherwise its agents still show, with `–` for their figures and the reason above the list.
+Otherwise its agents still show, with `–` for their figures and the reason above the list. Hermes agents also need
+`sqlite3` on the machine that runs them. Without it, their rows show `–` for their figures, and no reason is given.
 
 ## Where the figures come from
 
@@ -74,7 +75,7 @@ never leaves the parser.
 |---|---|---|---|
 | Claude Code | `~/.claude/projects/*/*.jsonl` | input, cache read and cache creation tokens of the latest main-chain request. After a compaction, its `postTokens` until the next request. The logs do not record the window, so it follows Orca's own rule: a `[1m]` or bare first-party `claude-` model runs 1M, a gateway model 200k, and a context past 200k is 1M | `compact_boundary` records, with their trigger |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `total_tokens` of the latest `token_count` event against `model_context_window` | `compacted` records |
-| Hermes | `~/.hermes/state.db`, read with `sqlite3 -readonly` | an estimate from the system prompt and active messages, about four characters per token, against the window in `~/.hermes/models_dev_cache.json`. Cron, chat adapter and subagent sessions never count | compression summary messages |
+| Hermes | `~/.hermes/state.db`, read with `sqlite3 -readonly` | an estimate from the system prompt and active messages with their tool calls, about four characters per token, against the window in `~/.hermes/models_dev_cache.json`. After a rotating compaction, the newest segment counts. Cron, chat adapter, one-shot and subagent sessions never count | compression summary messages |
 
 Subagent records never count toward their parent, and each Codex subagent log gets its own row. A value the log
 does not state stays unknown, never zero.
