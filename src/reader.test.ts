@@ -360,6 +360,11 @@ test('an agy pane reads the conversation agy names for its worktree, and its fig
     ['agy-none', 'agy-none', null, null, null, null, 0]
   ])
   assert.equal(answer.sessions[0].lastActivity, '2026-01-01T00:00:05Z')
+  // With the inner worktree closed, agy-task still has its own conversation. A worktree with no conversation of its
+  // own takes the newest one below it that no live worktree inside it holds.
+  const closed = await readLive({ roots, agents: [pane('agy-task'), pane('agy-task'), { client: 'antigravity', path: '/work', name: 'work' }] })
+  assert.deepEqual(closed.sessions.map((s) => [s.name, s.sessionId, s.context.current]),
+    [['agy-task', 'agy-sample', 1500], ['agy-task', 'agy-task', null], ['work', 'agy-other', null]], 'own conversation first')
   const missing = await readLive({ roots: { ...roots, antigravity: join(roots.antigravity, 'missing') }, agents: [pane('agy-task')] })
   assert.deepEqual(missing.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'no agy data keeps the row')
   // From the third clock read on, the scan deadline has passed: the live scan reads one log, the 24-hour scan none.

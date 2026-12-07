@@ -624,9 +624,11 @@ async function liveFiles(agents, roots) {
       const names = await readdir(dir).catch(() => [])
       logs.push(...(await newestFirst(names.filter((n) => n.endsWith('.jsonl')).map((n) => join(dir, n)))).slice(0, count))
     } else if (client === 'antigravity') {
-      // Orca nests worktrees inside their checkout, so a conversation belongs to the deepest live worktree around it.
+      // A conversation started in the worktree itself wins. Orca nests worktrees inside their checkout, so a
+      // conversation from below it counts only without one, and then belongs to the deepest live worktree around it.
+      const exact = agyIndex.filter((log) => log.workspace === path)
       const deeper = [...wanted.values()].filter((w) => w.path !== path && inside(w.path, path))
-      logs.push(...agyIndex.filter((log) => inside(log.workspace, path) && !deeper.some((w) => inside(log.workspace, w.path))))
+      logs.push(...(exact.length ? exact : agyIndex.filter((log) => inside(log.workspace, path) && !deeper.some((w) => inside(log.workspace, w.path)))))
     } else {
       for (const log of codexLogs) {
         if (logs.length === count) break
