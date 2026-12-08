@@ -26,7 +26,7 @@ async function readPaired(host: string): Promise<unknown> {
 }
 
 async function readAll(): Promise<Answer> {
-  const local = readLive().then((answer: object) => ({ ...answer, available: true }))
+  const local = readLive()
   const paired = (await pairedHosts()).map(readPaired)
   return { hosts: (await Promise.all([local, ...paired])) as Answer['hosts'] }
 }

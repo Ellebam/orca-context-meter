@@ -5,10 +5,10 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { mock } from 'node:test'
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { agentsFrom, hermesRows, hermesSessions, readLive, readRemote, readSessions, unmeasured } from './reader.mjs'
 
 const SAMPLES = fileURLToPath(new URL('../test-data', import.meta.url))
@@ -67,6 +67,21 @@ test('a remote host must be a plain name, and an unreachable one is unavailable,
   assert.deepEqual([closed.available, closed.reason, closed.sessions], [false, 'ssh exit 255', []])
 })
 
+test("a remote reader's own reason survives its exit code 1", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'context-meter-fake-ssh-'))
+  const answer = { schema: 1, host: 'local', available: false, reason: 'Orca did not list its agents', sessions: [], live: false }
+  writeFileSync(join(dir, 'ssh'), `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(answer)}'\nexit 1\n`)
+  chmodSync(join(dir, 'ssh'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path}`
+  try {
+    const silent = await readRemote('paired', { live: true })
+    assert.deepEqual([silent.host, silent.available, silent.reason, silent.sessions], ['paired', false, 'Orca did not list its agents', []])
+  } finally {
+    process.env.PATH = path
+  }
+})
+
 test("Claude Code's window follows Orca's rule: [1m] or a bare first-party name is 1M, a gateway 200k", async () => {
   const roots = samples()
   const dir = join(roots.claude, '-work-window')
@@ -81,12 +96,14 @@ test("Claude Code's window follows Orca's rule: [1m] or a bare first-party name 
   assert.deepEqual([by.bare, by.tagged, by.gateway, by['gateway-past-200k']], [1000000, 1000000, 200000, 1000000])
 })
 
-test("Orca's sidebar gives one agent per live main pane of a supported client, with the workspace name", () => {
+test("Orca's sidebar gives one agent per live pane of a supported client, dispatched workers included, with the workspace name", () => {
   const pane = (agentType: string, extra = {}) => ({ agentType, hasLivePty: true, parentPaneKey: null, ...extra })
   const result = {
     worktrees: [
-      { path: '/w/api-12-fix', displayName: 'api-12-fix', agents: [pane('codex'), pane('codex', { parentPaneKey: 'p1' })] },
-      { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false })] },
+      // Orca sets parentPaneKey on a pane that a coordinator dispatched. That pane is an agent of its own, not a subagent.
+      { path: '/w/api-12-fix', displayName: 'api-12-fix', agents: [pane('codex'), pane('codex', { parentPaneKey: 'structured-agent-session-c1:p1' })] },
+      // A pane counts while it is open, working or not. A closed pane keeps its row in Orca but has no PTY.
+      { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false }), pane('claude', { state: 'done', interrupted: true })] },
       { path: '/w/old', displayName: 'old', isArchived: true, agents: [pane('codex')] },
       { path: '/w/other', agents: [pane('gemini'), pane('claude'), pane('hermes')] },
       { path: '/w/site', displayName: 'site-5', agents: [pane('antigravity'), pane('antigravity', { parentPaneKey: 'p2' })] }
@@ -94,12 +111,15 @@ test("Orca's sidebar gives one agent per live main pane of a supported client, w
   }
   assert.deepEqual(agentsFrom(result), [
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
+    { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
+    { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
     { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
     { client: 'claude', path: '/w/other', name: 'other' },
     { client: 'hermes', path: '/w/other', name: 'other' },
+    { client: 'antigravity', path: '/w/site', name: 'site-5' },
     { client: 'antigravity', path: '/w/site', name: 'site-5' }
   ])
-  assert.deepEqual(agentsFrom(null), [])
+  assert.deepEqual([agentsFrom(null), agentsFrom({}), agentsFrom({ worktrees: [] })], [null, null, []], 'no worktree list, no listing')
   const [row] = unmeasured([{ client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' }])
   assert.deepEqual([row.name, row.workspace, row.context.current, row.compactions.count], ['api-12-fix', 'api-12-fix', null, 0])
 })
@@ -109,6 +129,9 @@ test('live mode shows each sidebar agent once, from its main session, never a su
   // The subagent log is the newest in the folder, so only the main-session rule keeps it out.
   const later = new Date(Date.now() + 60000)
   utimesSync(join(roots.codex, '2026/01/01/rollout-2026-01-01T00-00-01-codex-subagent.jsonl'), later, later)
+  // A pane paused for weeks still shows, because an open pane has no age limit.
+  const weeksAgo = new Date(Date.now() - 30 * 86400000)
+  utimesSync(join(roots.claude, '-work-sample-task', 'claude-sample.jsonl'), weeksAgo, weeksAgo)
   const agents = [
     { client: 'codex', path: '/work/sample-codex', name: 'sample-codex' },
     { client: 'claude', path: '/work/sample-task', name: 'Sample task' },
@@ -116,7 +139,7 @@ test('live mode shows each sidebar agent once, from its main session, never a su
     { client: 'gemini', path: '/work/sample-codex', name: 'unsupported' }
   ]
   const answer = await readLive({ roots, agents })
-  assert.equal(answer.live, true)
+  assert.deepEqual([answer.available, answer.live], [true, true])
   const rows = answer.sessions.map((s) => [s.client, s.sessionId, s.name, s.context.current]).sort()
   assert.deepEqual(rows, [
     ['claude', 'claude-sample', 'Sample task', 800],
@@ -124,6 +147,9 @@ test('live mode shows each sidebar agent once, from its main session, never a su
     ['codex', 'no-logs-yet', 'no-logs-yet', null]
   ], 'a live agent without a log yet still has its row')
   assert.deepEqual((await readLive({ roots, agents: [] })).sessions, [], 'no live agent, no row')
+  // Without Orca's sidebar no log can prove an open pane, so recent sessions never stand in for live agents.
+  const silent = await readLive({ roots, agents: null })
+  assert.deepEqual([silent.available, silent.live, silent.reason, silent.sessions], [false, false, 'Orca did not list its agents', []])
 })
 
 test('a Hermes pane takes the newest session in its worktree that no other pane took, a nested worktree first', () => {
@@ -293,6 +319,21 @@ test('the command line refuses an endless window and reads a Hermes root that lo
   assert.deepEqual(JSON.parse(option.stdout).sessions.map((s: { sessionId: string; context: { current: number } }) => [s.sessionId, s.context.current]), [['dashed', 100]])
 })
 
+test('the command line exits 1 in live mode when Orca cannot list its agents', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'context-meter-no-orca-'))
+  const preload = join(cwd, 'no-orca.mjs')
+  writeFileSync(preload, [
+    "import fs from 'node:fs'",
+    "import { syncBuiltinESMExports } from 'node:module'",
+    'const real = fs.existsSync',
+    "fs.existsSync = (path) => (/Orca\\.app|orca-ide/.test(String(path)) ? false : real(path))",
+    'syncBuiltinESMExports()'
+  ].join('\n'))
+  const silent = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, READER, '--json', '--live'], { encoding: 'utf8', cwd })
+  const answer = JSON.parse(silent.stdout)
+  assert.deepEqual([silent.status, answer.available, answer.live, answer.reason, answer.sessions], [1, false, false, 'Orca did not list its agents', []])
+})
+
 test('a Hermes scan keeps to its deadline while it checks the store, resolves paths and reads the model cache, and rereads a cache it failed to read', async () => {
   const root = hermesHome([{ id: 'main', model: 'vendor/model-x' }], [{ session_id: 'main', content: 'x'.repeat(4000) }])
   writeFileSync(join(root, 'models_dev_cache.json'), JSON.stringify({ vendor: { models: { 'model-x': { limit: { context: 64000 } } } } }))
@@ -367,6 +408,22 @@ test('an agy pane reads the conversation agy names for its worktree, and its fig
     [['agy-task', 'agy-sample', 1500], ['agy-task', 'agy-task', null], ['work', 'agy-other', null]], 'own conversation first')
   const missing = await readLive({ roots: { ...roots, antigravity: join(roots.antigravity, 'missing') }, agents: [pane('agy-task')] })
   assert.deepEqual(missing.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'no agy data keeps the row')
+  // A link inside agy's folder that leads out of it is never followed, for the transcripts and for the index.
+  const linked = samples()
+  const outside = mkdtempSync(join(tmpdir(), 'context-meter-outside-'))
+  cpSync(join(linked.antigravity, 'brain'), join(outside, 'brain'), { recursive: true })
+  rmSync(join(linked.antigravity, 'brain'), { recursive: true })
+  symlinkSync(join(outside, 'brain'), join(linked.antigravity, 'brain'))
+  const escaped = await readLive({ roots: linked, agents: [pane('agy-task')] })
+  assert.deepEqual(escaped.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'a transcript outside agy stays unread')
+  const index2 = join(linked.antigravity, 'cache/last_conversations.json')
+  cpSync(index2, join(outside, 'index.json'))
+  rmSync(join(linked.antigravity, 'brain'))
+  cpSync(join(outside, 'brain'), join(linked.antigravity, 'brain'), { recursive: true })
+  rmSync(index2)
+  symlinkSync(join(outside, 'index.json'), index2)
+  const relinked = await readLive({ roots: linked, agents: [pane('agy-task')] })
+  assert.deepEqual(relinked.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'an index outside agy stays unread')
   // From the third clock read on, the scan deadline has passed: the live scan reads one log, the 24-hour scan none.
   const now = Date.now
   let reads = 0

@@ -308,13 +308,17 @@ async function orca(args) {
   }
 }
 
-/** The agents of Orca's sidebar: each live main pane of Claude Code, Codex or agy, with its workspace's name. */
+/**
+ * The agents of Orca's sidebar: each live pane of a supported client, with its workspace's name. Orca lists subagents
+ * inside their parent's row, and `parentPaneKey` only names the coordinator that dispatched a pane, so it filters nothing.
+ * Null without a worktree list, because then Orca listed nothing.
+ */
 export function agentsFrom(result) {
-  const worktrees = Array.isArray(result?.worktrees) ? result.worktrees : []
-  return worktrees
+  if (!Array.isArray(result?.worktrees)) return null
+  return result.worktrees
     .filter((w) => w.isArchived !== true && typeof w.path === 'string' && w.path)
     .flatMap((w) => (Array.isArray(w.agents) ? w.agents : [])
-      .filter((agent) => SUPPORTED.has(agent.agentType) && agent.hasLivePty === true && !agent.parentPaneKey)
+      .filter((agent) => SUPPORTED.has(agent.agentType) && agent.hasLivePty === true)
       .map((agent) => ({
         client: agent.agentType,
         path: w.path,
@@ -325,7 +329,7 @@ export function agentsFrom(result) {
 /** Orca's sidebar agents on this machine, or on a paired Orca named by `environment`; null when Orca cannot say. */
 export async function liveAgents(environment) {
   const result = await orca(['worktree', 'ps', '--limit', '1000', ...(environment ? ['--environment', environment] : [])])
-  return result ? agentsFrom(result) : null
+  return agentsFrom(result)
 }
 
 /** The names of the Orca servers this Orca is paired with. */
@@ -584,7 +588,15 @@ async function newestFirst(paths) {
  * Orca exposes no conversation per pane, so this index is the only link from a pane to its log.
  */
 async function agyLogs(root) {
-  const index = join(root, 'cache', 'last_conversations.json')
+  // Every read stays inside agy's own folder, also when a link in it points elsewhere.
+  const base = await realpath(root).catch(() => null)
+  if (!base) return []
+  const own = async (path) => {
+    const real = await realpath(path).catch(() => null)
+    return real?.startsWith(`${base}/`) ? [real] : []
+  }
+  const [index] = await own(join(root, 'cache', 'last_conversations.json'))
+  if (!index) return []
   const info = await stat(index).catch(() => null)
   if (!info?.isFile() || info.size > AGY_INDEX_LIMIT) return []
   let map
@@ -598,8 +610,8 @@ async function agyLogs(root) {
   for (const [workspace, id] of Object.entries(map)) {
     if (typeof id !== 'string' || !AGY_ID.test(id)) continue
     const dir = join(root, 'brain', id, '.system_generated', 'logs')
-    const [log] = await newestFirst([join(dir, 'transcript_full.jsonl')])
-    const found = log ?? (await newestFirst([join(dir, 'transcript.jsonl')]))[0]
+    const [log] = await newestFirst(await own(join(dir, 'transcript_full.jsonl')))
+    const found = log ?? (await newestFirst(await own(join(dir, 'transcript.jsonl'))))[0]
     if (found) logs.push({ workspace, ...found })
   }
   return logs.sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)
@@ -643,16 +655,19 @@ async function liveFiles(agents, roots) {
   return picked
 }
 
-/** Sessions of the agents in Orca's sidebar; the last 24 hours when Orca cannot list them. */
-export async function readLive({ roots = defaultRoots(), agents, sinceSeconds = DAY_SECONDS } = {}) {
-  const live = agents ?? (await liveAgents())
-  if (!live) return { ...(await readSessions({ roots, sinceSeconds })), live: false }
+/**
+ * Sessions of the agents in Orca's sidebar, `agents` when given. When Orca cannot list them the host is unavailable,
+ * because a recent log does not prove an open pane.
+ */
+export async function readLive({ roots = defaultRoots(), agents } = {}) {
+  const live = agents === undefined ? await liveAgents() : agents
+  if (!live) return { ...unavailable('local', 'Orca did not list its agents'), live: false }
   const deadline = Date.now() + SCAN_DEADLINE_MS
   const answer = await readLogs(await liveFiles(live.filter((agent) => Boolean(CLIENTS[agent.client])), roots), deadline)
   const hermes = await hermesRows(live, roots.hermes, { deadline })
   answer.complete &&= hermes.complete
   answer.sessions.push(...hermes.sessions)
-  return { ...answer, live: true }
+  return { ...answer, available: true, live: true }
 }
 
 /** `~` and `~/...` are in the home folder. */
@@ -700,16 +715,19 @@ export async function readRemote(host, { sinceSeconds = DAY_SECONDS, sshConfig =
   const remote = ['/bin/zsh', '-lc', command].map((part) => `'${part.replace(/'/g, `'\\''`)}'`).join(' ')
   const args = [...(sshConfig ? ['-F', expandHome(sshConfig)] : []), ...options, '--', host, remote]
   const { code, stdout } = await run('ssh', args, { input: source, deadlineMs: SSH_DEADLINE_MS })
-  if (code !== 0) return unavailable(host, code === null ? 'ssh did not finish' : `ssh exit ${code}`)
+  if (code === null) return unavailable(host, 'ssh did not finish')
+  let answer = null
   try {
-    const answer = JSON.parse(stdout)
-    if (answer?.schema !== SCHEMA || !Array.isArray(answer.sessions)) {
-      return unavailable(host, 'unexpected reader output')
-    }
-    return { ...answer, host, available: true }
-  } catch {
-    return unavailable(host, 'unreadable reader output')
+    answer = JSON.parse(stdout)
+  } catch {}
+  const valid = answer?.schema === SCHEMA && Array.isArray(answer.sessions)
+  // The reader exits 1 with its own reason when it cannot answer, such as when that host's Orca lists no agents.
+  if (code === 1 && valid && answer.available === false && typeof answer.reason === 'string') {
+    return unavailable(host, answer.reason)
   }
+  if (code !== 0) return unavailable(host, `ssh exit ${code}`)
+  if (!valid) return unavailable(host, answer === null ? 'unreadable reader output' : 'unexpected reader output')
+  return { ...answer, host, available: true }
 }
 
 function parseArgs(argv) {
@@ -740,7 +758,9 @@ async function main(argv) {
   const args = parseArgs(argv)
   const answer = args.host
     ? await readRemote(args.host, args)
-    : { ...(await (args.live ? readLive(args) : readSessions(args))), available: true }
+    : args.live
+      ? await readLive(args)
+      : { available: true, ...(await readSessions(args)) }
   process.stdout.write(`${JSON.stringify(answer)}\n`)
   return answer.available ? 0 : 1
 }

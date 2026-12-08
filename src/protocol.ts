@@ -19,7 +19,7 @@ declare module 'orca' {
     available: boolean
     reason?: string
     complete?: boolean
-    /** False when the host's Orca could not list its live agents, so its last 24 hours show instead. */
+    /** False when the host's Orca could not list its live agents. Such a host is unavailable and shows no rows. */
     live?: boolean
     /** False when the host's agents come from Orca's pairing only, because SSH could not read its logs. */
     figures?: boolean
