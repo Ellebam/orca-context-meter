@@ -134,7 +134,7 @@ export default function Panel() {
       <Row justify="between">{isRightToLeft(lang) ? [refreshButton, heading] : [heading, refreshButton]}</Row>
       {error ? <Text tone="danger">{error}</Text> : null}
       {hosts
-        .filter((host) => !host.available || host.complete === false || host.live === false || host.figures === false)
+        .filter((host) => !host.available || host.complete === false || host.figures === false)
         .map((host) => (
           <Aligned lang={lang}>
             <Text tone="warning" size="sm">
@@ -144,9 +144,7 @@ export default function Panel() {
                   ? t(lang, '{host}: unavailable, {reason}', { host: part(lang, host.host), reason: part(lang, reasonText(lang, host.reason)) })
                   : host.figures === false
                     ? t(lang, '{host}: figures need SSH to {host} ({reason})', { host: part(lang, host.host), reason: part(lang, reasonText(lang, host.reason)) })
-                    : host.live === false
-                      ? t(lang, "{host}: Orca's live agents unknown, showing the last 24 hours", { host: part(lang, host.host) })
-                      : t(lang, '{host}: incomplete scan', { host: part(lang, host.host) })
+                    : t(lang, '{host}: incomplete scan', { host: part(lang, host.host) })
               )}
             </Text>
           </Aligned>
