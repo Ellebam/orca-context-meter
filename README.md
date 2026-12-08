@@ -98,7 +98,7 @@ It prints one JSON document with `"schema": 1`, a `sessions` array, and for remo
 ## Permissions
 
 - **Trusted worker process.** Context Meter runs in a separate Node.js process with your user account's access so it can read agent logs, query Orca's CLI, run `ssh` for paired hosts, and open Hermes' SQLite store with `sqlite3 -readonly`.
-- **Own plugin settings (`settings:own`).** Context Meter reads and updates its own `language` setting in Orca. It requests no other capabilities.
+- **Own plugin settings (`settings:own`).** Context Meter reads the `Panel language` setting you choose in Orca Settings and refreshes when it changes. It requests no other capabilities.
 
 ## Contributing
 
