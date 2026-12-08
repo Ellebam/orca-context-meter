@@ -61,7 +61,18 @@
         "command": "toggle-sidebar",
         "text": "Third fullest agent"
       }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Panel language",
+        "description": "The language of the panel and the status bar. English when unset or unknown.",
+        "type": "string",
+        "default": "en",
+        "enum": ["en", "de", "it", "fr", "es", "pt", "nl", "zh", "ar"],
+        "enumLabels": ["English", "Deutsch", "Italiano", "Français", "Español", "Português", "Nederlands", "中文（简体）", "العربية"]
+      }
     ]
   },
-  "capabilities": []
+  "capabilities": [{ "kind": "settings:own" }]
 }

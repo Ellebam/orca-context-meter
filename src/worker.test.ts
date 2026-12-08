@@ -49,3 +49,16 @@ test('a Hermes title stays whole in the status bar, while a workspace name still
     '30% api-142'
   ])
 })
+
+test('the status bar speaks the chosen language, with its own number format', () => {
+  const answer = { hosts: [{ host: 'build-box', sessions: [session('infra-31-backups', 931000, 1000000, 3)] }] }
+  const [item] = statusOf(answer, 'de')
+  assert.equal(item.text, '93 % infra-31')
+  assert.equal(item.tooltip, '93 % (931k)  infra-31 · build-box, 3 Komp.')
+  assert.deepEqual(statusOf({ hosts: [{ host: 'local', sessions: [] }] }, 'zh')[0], {
+    text: '无智能体',
+    tone: 'neutral',
+    tooltip: 'Context Meter：没有活动的智能体',
+    visible: true
+  })
+})
