@@ -113,7 +113,7 @@ orca plugin dev watch .       # loads this folder into Orca and reloads on save
 
 ## Credits
 
-Thanks to Yunior González Santana ([YuniorGlez](https://github.com/YuniorGlez)) for contributing Hermes session-store support in [PR #3](https://github.com/Ellebam/orca-context-meter/pull/3), and for proposing multilingual support in [issue #1](https://github.com/Ellebam/orca-context-meter/issues/1) based on his [fork](https://github.com/YuniorGlez/orca-context-meter).
+Thanks to Yunior González Santana ([YuniorGlez](https://github.com/YuniorGlez)) for contributing Hermes session-store support in [PR #3](https://github.com/Ellebam/orca-context-meter/pull/3), and for proposing multilingual support in [issue #1](https://github.com/Ellebam/orca-context-meter/issues/1) based on the work in their [fork](https://github.com/YuniorGlez/orca-context-meter).
 
 ## License
 
