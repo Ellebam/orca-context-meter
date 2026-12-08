@@ -226,8 +226,8 @@ export function t(language: Language, text: string, values: Record<string, strin
 
 /** A reason from src/reader.mjs in `language`. A reason it does not know stays as it came. */
 export function reasonText(language: Language, reason: unknown): string {
-  // A paired machine sends the reason, so it may be any JSON value.
-  const text = String(reason ?? '')
+  // A paired machine sends the reason as any JSON value, and an object's own `toString` can make String() throw.
+  const text = ['string', 'number', 'boolean'].includes(typeof reason) ? String(reason) : ''
   const exit = /^ssh exit (\d+)$/.exec(text)
   return exit ? t(language, 'ssh exit {code}', { code: exit[1] }) : t(language, text)
 }

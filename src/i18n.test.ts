@@ -35,4 +35,6 @@ test('an unknown setting value and a missing entry read English', () => {
   assert.equal(reasonText('de', 'remote text {toString}'), 'remote text {toString}')
   assert.equal(reasonText('de', 255), '255')
   assert.equal(reasonText('de', undefined), '')
+  assert.equal(reasonText('de', JSON.parse('{"toString":1}')), '')
+  assert.equal(reasonText('de', JSON.parse('[{"toString":1}]')), '')
 })
