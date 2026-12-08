@@ -72,6 +72,11 @@ function say(lang: Language, text: string): string {
   return isRightToLeft(lang) ? `\u2067${text}\u2069` : text
 }
 
+/** A value inside a sentence keeps its own direction (U+2068 to U+2069), so `10-build` never reads `build-10`. */
+function part(lang: Language, value: string): string {
+  return isRightToLeft(lang) ? `\u2068${value}\u2069` : value
+}
+
 /** A line of text, at the right edge in a right-to-left language. */
 function Aligned(props: { lang: Language; children: unknown }) {
   return isRightToLeft(props.lang) ? (
@@ -136,12 +141,12 @@ export default function Panel() {
               {say(
                 lang,
                 !host.available
-                  ? t(lang, '{host}: unavailable, {reason}', { host: host.host, reason: reasonText(lang, host.reason) })
+                  ? t(lang, '{host}: unavailable, {reason}', { host: part(lang, host.host), reason: part(lang, reasonText(lang, host.reason)) })
                   : host.figures === false
-                    ? t(lang, '{host}: figures need SSH to {host} ({reason})', { host: host.host, reason: reasonText(lang, host.reason) })
+                    ? t(lang, '{host}: figures need SSH to {host} ({reason})', { host: part(lang, host.host), reason: part(lang, reasonText(lang, host.reason)) })
                     : host.live === false
-                      ? t(lang, "{host}: Orca's live agents unknown, showing the last 24 hours", { host: host.host })
-                      : t(lang, '{host}: incomplete scan', { host: host.host })
+                      ? t(lang, "{host}: Orca's live agents unknown, showing the last 24 hours", { host: part(lang, host.host) })
+                      : t(lang, '{host}: incomplete scan', { host: part(lang, host.host) })
               )}
             </Text>
           </Aligned>

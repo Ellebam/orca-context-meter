@@ -56,20 +56,20 @@ test('lists the fullest context first, more compactions first on a tie, with eac
   }
 })
 
-const twoHosts = () => ({
+const twoHosts = (remote = 'remote-b') => () => ({
   hosts: [
     { host: 'local', available: true, complete: true, sessions: [session('claude', 'busy-12-title', 72000, 100000, 3)] },
-    { host: 'remote-b', available: false, reason: 'ssh exit 255', sessions: [] }
+    { host: remote, available: false, reason: 'ssh exit 255', sessions: [] }
   ]
 })
 
 test('Arabic reads from the right: translated text in a right-to-left isolate, the logo on the right, Latin digits', async () => {
-  const view = await mount(panel, { host: mockHost({ settings: { language: 'ar' }, requests: { 'meter.read': twoHosts } }) })
+  const view = await mount(panel, { host: mockHost({ settings: { language: 'ar' }, requests: { 'meter.read': twoHosts('10-build') } }) })
   try {
     await view.settled()
     const drawn = JSON.stringify(view.tree())
     assert.ok(drawn.includes('"\u2067الوكيل\u2069"'), 'the header is Arabic, isolated right to left')
-    assert.ok(view.summary().some((line) => line.includes('\u2067remote-b: غير متاح، انتهى ssh بالرمز 255\u2069')), 'the reason is Arabic too')
+    assert.ok(view.summary().some((line) => line.includes('\u2067\u206810-build\u2069: غير متاح، \u2068انتهى ssh بالرمز 255\u2069\u2069')), 'the reason is Arabic, the host keeps its order')
     assert.ok(drawn.includes('"72\u200e%\u200e (72k)"'), 'figures keep Latin digits')
     const cells = ['"3"', '"72\u200e%\u200e (72k)"', '"busy-12"', '"type":"Image"'].map((cell) => drawn.indexOf(cell))
     assert.deepEqual([...cells].sort((x, y) => x - y), cells, 'compactions, context, name, then the logo at the right edge')
@@ -80,7 +80,7 @@ test('Arabic reads from the right: translated text in a right-to-left isolate, t
 })
 
 test('a setting value no language names reads English, as before', async () => {
-  const view = await mount(panel, { host: mockHost({ settings: { language: 'klingon' }, requests: { 'meter.read': twoHosts } }) })
+  const view = await mount(panel, { host: mockHost({ settings: { language: 'klingon' }, requests: { 'meter.read': twoHosts() } }) })
   try {
     await view.settled()
     const drawn = JSON.stringify(view.tree())

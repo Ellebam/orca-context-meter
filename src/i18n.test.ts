@@ -32,4 +32,7 @@ test('an unknown setting value and a missing entry read English', () => {
   assert.equal(t('de', '{host}: incomplete scan', { host: 'build-box' }), 'build-box: Suche unvollständig')
   assert.equal(reasonText('es', 'ssh exit 255'), 'ssh terminó con código 255')
   assert.equal(reasonText('fr', 'a reason this version does not know'), 'a reason this version does not know')
+  assert.equal(reasonText('de', 'remote text {toString}'), 'remote text {toString}')
+  assert.equal(reasonText('de', 255), '255')
+  assert.equal(reasonText('de', undefined), '')
 })

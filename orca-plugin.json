@@ -70,7 +70,7 @@
         "type": "string",
         "default": "en",
         "enum": ["en", "de", "it", "fr", "es", "pt", "nl", "zh", "ar"],
-        "enumLabels": ["English", "Deutsch", "Italiano", "Français", "Español", "Português", "Nederlands", "中文（简体）", "العربية"]
+        "enumLabels": ["English", "German", "Italian", "French", "Spanish", "Portuguese (Brazil)", "Dutch", "Chinese (Simplified)", "Arabic"]
       }
     ]
   },

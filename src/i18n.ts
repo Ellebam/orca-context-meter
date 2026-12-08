@@ -207,7 +207,7 @@ export const TRANSLATIONS: Record<Exclude<Language, 'en'>, Record<string, string
     'unreadable reader output': 'مخرجات القارئ غير مقروءة',
     'No agents': 'لا يوجد وكلاء',
     'Context Meter: no live agents': 'Context Meter: لا يوجد وكلاء نشطون',
-    '{count} comp.': '{count} ضغط'
+    '{count} comp.': 'مرات الضغط: {count}'
   }
 }
 
@@ -216,18 +216,20 @@ export function languageOf(value: unknown): Language {
   return typeof value === 'string' && Object.hasOwn(LOCALES, value) ? (value as Language) : 'en'
 }
 
-/** `text` in `language` with its `{name}` values filled in; English when the dictionary lacks it. */
+/** `text` in `language` with its `{name}` values filled in, or in English when the dictionary lacks it. */
 export function t(language: Language, text: string, values: Record<string, string | number> = {}): string {
   // Own keys only: a reason from another machine may be any string, `constructor` included.
   const dictionary = language === 'en' ? {} : TRANSLATIONS[language]
   const template = Object.hasOwn(dictionary, text) ? dictionary[text] : text
-  return template.replace(/\{(\w+)\}/g, (marker, name: string) => (name in values ? String(values[name]) : marker))
+  return template.replace(/\{(\w+)\}/g, (marker, name: string) => (Object.hasOwn(values, name) ? String(values[name]) : marker))
 }
 
-/** A reason from src/reader.mjs in `language`; one it does not know stays as it came. */
-export function reasonText(language: Language, reason = ''): string {
-  const exit = /^ssh exit (\d+)$/.exec(reason)
-  return exit ? t(language, 'ssh exit {code}', { code: exit[1] }) : t(language, reason)
+/** A reason from src/reader.mjs in `language`. A reason it does not know stays as it came. */
+export function reasonText(language: Language, reason: unknown): string {
+  // A paired machine sends the reason, so it may be any JSON value.
+  const text = String(reason ?? '')
+  const exit = /^ssh exit (\d+)$/.exec(text)
+  return exit ? t(language, 'ssh exit {code}', { code: exit[1] }) : t(language, text)
 }
 
 /** A whole number without grouping, so `1000k` reads the same in every language. */
