@@ -3,7 +3,7 @@ export {}
 
 declare module 'orca' {
   type Session = {
-    client: 'claude' | 'codex' | 'hermes'
+    client: 'claude' | 'codex' | 'hermes' | 'antigravity'
     sessionId: string
     model: string | null
     /** Orca's name for the workspace, in live mode. */

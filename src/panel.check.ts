@@ -28,6 +28,7 @@ const hosts = [
       session('codex', 'web-87-checkout', 512000, 1000000, 1, 2),
       session('hermes', 'Tidy the test fixtures', 96000, 1048576, 2, 5),
       session('codex', 'docs', 96000, 1000000, 0, 9),
+      session('antigravity', 'site-55-search', 248000, 1048576, 1, 4),
       session('claude', 'mobile-23-push', 61000, 1000000, 2, 26)
     ]
   },

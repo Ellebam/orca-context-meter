@@ -1,4 +1,4 @@
-// Reads current and peak context and compactions from Claude Code and Codex session logs.
+// Reads current and peak context and compactions from Claude Code, Codex and Antigravity (agy) session logs.
 // Totals stay with Orca's own usage view, so nothing here sums tokens or stores anything.
 // Dependency-free so the same file runs in the plugin worker, as a command and over SSH.
 import { spawn } from 'node:child_process'
@@ -39,18 +39,33 @@ const HERMES_CHARS_PER_TOKEN = 4
 // A pane's session is its newest one inside that worktree, so the window is generous on purpose.
 const HERMES_SINCE_SECONDS = 30 * DAY_SECONDS
 const HERMES_ROWS = 400
+const AGY_HINTS = ['"input_tokens"', '"CHECKPOINT"']
+// agy names a conversation by its brain folder, the path Orca's agy history scanner reads.
+const AGY_LOG = /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
+// Orca's safe agy conversation ID, so an index entry can never name a path.
+const AGY_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
+const AGY_INDEX_LIMIT = 1 << 20
+// agy's ACP usage_update reports `size: 1048576` (Orca's recorded agy fixture, and live for its default
+// gemini-4-neon-high), and its Gemini sessions compact past 512k. The Gemini models seen in agy transcripts are
+// listed; any other model keeps its window unknown.
+const AGY_WINDOW = 1048576
+const AGY_WINDOW_MODELS = new Set([
+  'gemini-4-neon-high', 'gemini-4-neon-low', 'gemini-4-hydrogen-high', 'gemini-4-carbon-low', 'gemini-4-carbon-medium',
+  'gemini-pro-orchestrator-neon'
+])
 
 export function defaultRoots(home = homedir()) {
   return {
     claude: join(home, '.claude', 'projects'),
     codex: join(home, '.codex', 'sessions'),
-    hermes: join(home, '.hermes')
+    hermes: join(home, '.hermes'),
+    antigravity: join(home, '.gemini', 'antigravity-cli')
   }
 }
 
 function fresh(client, path) {
   return {
-    client, sessionId: basename(path, '.jsonl'), model: null, workspace: null, branch: null,
+    client, sessionId: AGY_LOG.exec(path)?.[1] ?? basename(path, '.jsonl'), model: null, workspace: null, branch: null,
     lastActivity: null, context: { current: null, peak: null, window: null, source: null },
     compactions: { count: 0, auto: 0, manual: 0 }
   }
@@ -121,9 +136,35 @@ function codexRecord(session, record) {
   }
 }
 
+// agy's input_tokens is the uncached part, so the context is input plus cache read.
+function agySize(record) {
+  const input = count(record.input_tokens)
+  const cached = count(record.cache_read_tokens ?? 0)
+  return input === null || cached === null ? null : input + cached
+}
+
+function agyRecord(session, record) {
+  if (typeof record.created_at === 'string') session.lastActivity = record.created_at
+  if (record.source === 'SYSTEM' && record.type === 'CHECKPOINT') {
+    // The summarizing call carries the size before the compaction, a peak and not the new size.
+    session.compactions.count += 1
+    const before = agySize(record)
+    if (before !== null) session.context.peak = Math.max(session.context.peak ?? 0, before)
+    session.context.current = null
+    return
+  }
+  // In plan mode a `-worker-` model runs beside the pane's model in the same log with its own context.
+  if (record.source !== 'MODEL' || typeof record.model !== 'string' || record.model.includes('-worker-')) return
+  const size = agySize(record)
+  if (size === null) return
+  session.model = record.model
+  observe(session, size, 'request')
+}
+
 const CLIENTS = {
   claude: { hints: CLAUDE_HINTS, apply: claudeRecord },
-  codex: { hints: CODEX_HINTS, apply: codexRecord }
+  codex: { hints: CODEX_HINTS, apply: codexRecord },
+  antigravity: { hints: AGY_HINTS, apply: agyRecord }
 }
 // Hermes keeps no per-turn log — its own store holds the figures — so it is a client without a parser.
 const SUPPORTED = new Set([...Object.keys(CLIENTS), 'hermes'])
@@ -225,7 +266,8 @@ export async function readSessions({ sinceSeconds = DAY_SECONDS, roots = default
 async function readLogs(logs, deadline) {
   const answer = { schema: SCHEMA, host: 'local', generatedAt: new Date().toISOString(), complete: true, malformed: 0, sessions: [] }
   for (const { client, log, info, worktree, name } of logs) {
-    const result = log ? await readFileFrom(client, log, info, deadline).catch(() => null) : null
+    // Past the deadline no log is read: a live agent keeps its row with unknown figures, a past session has none.
+    const result = log && answer.complete ? await readFileFrom(client, log, info, deadline).catch(() => null) : null
     if (result) {
       answer.complete &&= result.complete
       answer.malformed += result.entry.malformed
@@ -233,7 +275,6 @@ async function readLogs(logs, deadline) {
     const session = result?.entry.session ?? (name ? fresh(client, name) : null)
     if (!session) continue
     answer.sessions.push(withWindow({ ...session, ...(worktree && { workspace: basename(worktree) }), ...(name && { name }) }))
-    if (result && !result.complete) break
   }
   return answer
 }
@@ -243,6 +284,9 @@ async function readLogs(logs, deadline) {
  * a gateway name 200k. A context already past 200k settles it.
  */
 function withWindow(s) {
+  if (s.client === 'antigravity') {
+    return AGY_WINDOW_MODELS.has(s.model) ? { ...s, context: { ...s.context, window: AGY_WINDOW } } : s
+  }
   if (s.client !== 'claude' || s.context.window !== null || (!s.model && s.context.peak === null)) return s
   const model = s.model ?? ''
   const long = /\[1m\]$/i.test(model) || /^claude-[a-z0-9.-]+$/i.test(model) || (s.context.peak ?? 0) > CLAUDE_SHORT
@@ -264,7 +308,7 @@ async function orca(args) {
   }
 }
 
-/** The agents of Orca's sidebar: each live main pane of Claude Code or Codex, with its workspace's name. */
+/** The agents of Orca's sidebar: each live main pane of Claude Code, Codex or agy, with its workspace's name. */
 export function agentsFrom(result) {
   const worktrees = Array.isArray(result?.worktrees) ? result.worktrees : []
   return worktrees
@@ -535,6 +579,32 @@ async function newestFirst(paths) {
   return infos.filter(({ info }) => info?.isFile()).sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)
 }
 
+/**
+ * agy's own index of the current conversation per workspace, as `{ workspace, path, info }` newest transcript first.
+ * Orca exposes no conversation per pane, so this index is the only link from a pane to its log.
+ */
+async function agyLogs(root) {
+  const index = join(root, 'cache', 'last_conversations.json')
+  const info = await stat(index).catch(() => null)
+  if (!info?.isFile() || info.size > AGY_INDEX_LIMIT) return []
+  let map
+  try {
+    map = JSON.parse(await readFile(index, 'utf8'))
+  } catch {
+    return []
+  }
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return []
+  const logs = []
+  for (const [workspace, id] of Object.entries(map)) {
+    if (typeof id !== 'string' || !AGY_ID.test(id)) continue
+    const dir = join(root, 'brain', id, '.system_generated', 'logs')
+    const [log] = await newestFirst([join(dir, 'transcript_full.jsonl')])
+    const found = log ?? (await newestFirst([join(dir, 'transcript.jsonl')]))[0]
+    if (found) logs.push({ workspace, ...found })
+  }
+  return logs.sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)
+}
+
 /** For each live agent, the newest main session log of its client in its worktree, or none yet. */
 async function liveFiles(agents, roots) {
   const wanted = new Map()
@@ -543,7 +613,9 @@ async function liveFiles(agents, roots) {
     wanted.set(key, { client, path, name, count: (wanted.get(key)?.count ?? 0) + 1 })
   }
   const picked = []
-  const codexLogs = [...wanted.values()].some((w) => w.client === 'codex') ? await newestFirst(await codexFiles(roots.codex)) : []
+  const wants = (client) => [...wanted.values()].some((w) => w.client === client)
+  const codexLogs = wants('codex') ? await newestFirst(await codexFiles(roots.codex)) : []
+  const agyIndex = wants('antigravity') && roots.antigravity ? await agyLogs(roots.antigravity) : []
   for (const { client, path, name, count } of wanted.values()) {
     const logs = []
     if (client === 'claude') {
@@ -551,6 +623,12 @@ async function liveFiles(agents, roots) {
       const dir = join(roots.claude, path.replace(/[^a-zA-Z0-9]/g, '-'))
       const names = await readdir(dir).catch(() => [])
       logs.push(...(await newestFirst(names.filter((n) => n.endsWith('.jsonl')).map((n) => join(dir, n)))).slice(0, count))
+    } else if (client === 'antigravity') {
+      // A conversation started in the worktree itself wins. Orca nests worktrees inside their checkout, so a
+      // conversation from below it counts only without one, and then belongs to the deepest live worktree around it.
+      const exact = agyIndex.filter((log) => log.workspace === path)
+      const deeper = [...wanted.values()].filter((w) => w.path !== path && inside(w.path, path))
+      logs.push(...(exact.length ? exact : agyIndex.filter((log) => inside(log.workspace, path) && !deeper.some((w) => inside(log.workspace, w.path)))))
     } else {
       for (const log of codexLogs) {
         if (logs.length === count) break
@@ -651,6 +729,7 @@ function parseArgs(argv) {
     else if (flag === '--claude-root') args.roots.claude = value
     else if (flag === '--codex-root') args.roots.codex = value
     else if (flag === '--hermes-root') args.roots.hermes = value
+    else if (flag === '--antigravity-root') args.roots.antigravity = value
     else throw new Error(`unknown option ${flag}`)
   }
   if (!(Number.isFinite(args.sinceSeconds) && args.sinceSeconds > 0)) throw new Error('--since needs a positive number of seconds')
