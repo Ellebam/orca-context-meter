@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "context-meter",
   "name": "Context Meter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "How full each coding agent's context is: every live Claude Code, Codex, Hermes and Antigravity agent in Orca's sidebar, on this machine and your paired Orcas, fullest first, with its compactions. Hermes sizes are estimated from the conversation. No setup.",
   "license": "MIT",
   "author": {
@@ -14,7 +14,7 @@
   "icon": "images/icon.png",
   "cover": {
     "path": "images/cover.png",
-    "alt": "The Context Meter panel: six agents, fullest context first, with each tool's logo, its context share and its compactions."
+    "alt": "Context Meter panel and status bar showing nine agents across Claude Code, Codex, Hermes, and Antigravity, fullest context first."
   },
   "engines": {
     "orca": ">=1.4.248"
