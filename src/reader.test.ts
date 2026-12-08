@@ -85,7 +85,7 @@ test("Orca's sidebar gives one agent per live pane of a supported client, dispat
   const pane = (agentType: string, extra = {}) => ({ agentType, hasLivePty: true, parentPaneKey: null, ...extra })
   const result = {
     worktrees: [
-      // Orca sets parentPaneKey on a pane a coordinator dispatched; it is an agent of its own, not a subagent.
+      // Orca sets parentPaneKey on a pane that a coordinator dispatched. That pane is an agent of its own, not a subagent.
       { path: '/w/api-12-fix', displayName: 'api-12-fix', agents: [pane('codex'), pane('codex', { parentPaneKey: 'structured-agent-session-c1:p1' })] },
       { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false })] },
       { path: '/w/old', displayName: 'old', isArchived: true, agents: [pane('codex')] },
