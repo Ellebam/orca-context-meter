@@ -308,13 +308,16 @@ async function orca(args) {
   }
 }
 
-/** The agents of Orca's sidebar: each live main pane of Claude Code, Codex or agy, with its workspace's name. */
+/**
+ * The agents of Orca's sidebar: each live pane of a supported client, with its workspace's name. Orca lists subagents
+ * inside their parent's row, and `parentPaneKey` only names the coordinator that dispatched a pane, so it filters nothing.
+ */
 export function agentsFrom(result) {
   const worktrees = Array.isArray(result?.worktrees) ? result.worktrees : []
   return worktrees
     .filter((w) => w.isArchived !== true && typeof w.path === 'string' && w.path)
     .flatMap((w) => (Array.isArray(w.agents) ? w.agents : [])
-      .filter((agent) => SUPPORTED.has(agent.agentType) && agent.hasLivePty === true && !agent.parentPaneKey)
+      .filter((agent) => SUPPORTED.has(agent.agentType) && agent.hasLivePty === true)
       .map((agent) => ({
         client: agent.agentType,
         path: w.path,
