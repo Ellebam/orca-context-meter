@@ -87,7 +87,8 @@ test("Orca's sidebar gives one agent per live pane of a supported client, dispat
     worktrees: [
       // Orca sets parentPaneKey on a pane that a coordinator dispatched. That pane is an agent of its own, not a subagent.
       { path: '/w/api-12-fix', displayName: 'api-12-fix', agents: [pane('codex'), pane('codex', { parentPaneKey: 'structured-agent-session-c1:p1' })] },
-      { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false })] },
+      // A pane counts while it is open, working or not. A closed pane keeps its row in Orca but has no PTY.
+      { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false }), pane('claude', { state: 'done', interrupted: true })] },
       { path: '/w/old', displayName: 'old', isArchived: true, agents: [pane('codex')] },
       { path: '/w/other', agents: [pane('gemini'), pane('claude'), pane('hermes')] },
       { path: '/w/site', displayName: 'site-5', agents: [pane('antigravity'), pane('antigravity', { parentPaneKey: 'p2' })] }
@@ -96,6 +97,7 @@ test("Orca's sidebar gives one agent per live pane of a supported client, dispat
   assert.deepEqual(agentsFrom(result), [
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
+    { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
     { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
     { client: 'claude', path: '/w/other', name: 'other' },
     { client: 'hermes', path: '/w/other', name: 'other' },
@@ -112,6 +114,9 @@ test('live mode shows each sidebar agent once, from its main session, never a su
   // The subagent log is the newest in the folder, so only the main-session rule keeps it out.
   const later = new Date(Date.now() + 60000)
   utimesSync(join(roots.codex, '2026/01/01/rollout-2026-01-01T00-00-01-codex-subagent.jsonl'), later, later)
+  // A pane paused for weeks still shows, because an open pane has no age limit.
+  const weeksAgo = new Date(Date.now() - 30 * 86400000)
+  utimesSync(join(roots.claude, '-work-sample-task', 'claude-sample.jsonl'), weeksAgo, weeksAgo)
   const agents = [
     { client: 'codex', path: '/work/sample-codex', name: 'sample-codex' },
     { client: 'claude', path: '/work/sample-task', name: 'Sample task' },
@@ -127,6 +132,9 @@ test('live mode shows each sidebar agent once, from its main session, never a su
     ['codex', 'no-logs-yet', 'no-logs-yet', null]
   ], 'a live agent without a log yet still has its row')
   assert.deepEqual((await readLive({ roots, agents: [] })).sessions, [], 'no live agent, no row')
+  // Without Orca's sidebar no log can prove an open pane, so recent sessions never stand in for live agents.
+  const silent = await readLive({ roots, agents: null })
+  assert.deepEqual([silent.available, silent.live, silent.reason, silent.sessions], [false, false, 'Orca did not list its agents', []])
 })
 
 test('a Hermes pane takes the newest session in its worktree that no other pane took, a nested worktree first', () => {

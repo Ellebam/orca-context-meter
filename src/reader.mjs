@@ -646,10 +646,13 @@ async function liveFiles(agents, roots) {
   return picked
 }
 
-/** Sessions of the agents in Orca's sidebar; the last 24 hours when Orca cannot list them. */
-export async function readLive({ roots = defaultRoots(), agents, sinceSeconds = DAY_SECONDS } = {}) {
-  const live = agents ?? (await liveAgents())
-  if (!live) return { ...(await readSessions({ roots, sinceSeconds })), live: false }
+/**
+ * Sessions of the agents in Orca's sidebar, `agents` when given. When Orca cannot list them the host is unavailable,
+ * because a recent log does not prove an open pane.
+ */
+export async function readLive({ roots = defaultRoots(), agents } = {}) {
+  const live = agents === undefined ? await liveAgents() : agents
+  if (!live) return { ...unavailable('local', 'Orca did not list its agents'), live: false }
   const deadline = Date.now() + SCAN_DEADLINE_MS
   const answer = await readLogs(await liveFiles(live.filter((agent) => Boolean(CLIENTS[agent.client])), roots), deadline)
   const hermes = await hermesRows(live, roots.hermes, { deadline })
@@ -743,7 +746,7 @@ async function main(argv) {
   const args = parseArgs(argv)
   const answer = args.host
     ? await readRemote(args.host, args)
-    : { ...(await (args.live ? readLive(args) : readSessions(args))), available: true }
+    : { available: true, ...(await (args.live ? readLive(args) : readSessions(args))) }
   process.stdout.write(`${JSON.stringify(answer)}\n`)
   return answer.available ? 0 : 1
 }
