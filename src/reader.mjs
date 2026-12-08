@@ -3,9 +3,9 @@
 // Dependency-free so the same file runs in the plugin worker, as a command and over SSH.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const SCHEMA = 1
@@ -34,9 +34,18 @@ const CLAUDE_SHORT = 200000
 // Only lines that can carry a figure are parsed; message text is never kept.
 const CLAUDE_HINTS = ['"usage"', 'compact_boundary']
 const CODEX_HINTS = ['"token_count"', '"compacted"', '"session_meta"', '"turn_context"']
+// Rough characters per token for the estimated size of a conversation; the source says `estimate`.
+const HERMES_CHARS_PER_TOKEN = 4
+// A pane's session is its newest one inside that worktree, so the window is generous on purpose.
+const HERMES_SINCE_SECONDS = 30 * DAY_SECONDS
+const HERMES_ROWS = 400
 
 export function defaultRoots(home = homedir()) {
-  return { claude: join(home, '.claude', 'projects'), codex: join(home, '.codex', 'sessions') }
+  return {
+    claude: join(home, '.claude', 'projects'),
+    codex: join(home, '.codex', 'sessions'),
+    hermes: join(home, '.hermes')
+  }
 }
 
 function fresh(client, path) {
@@ -116,6 +125,8 @@ const CLIENTS = {
   claude: { hints: CLAUDE_HINTS, apply: claudeRecord },
   codex: { hints: CODEX_HINTS, apply: codexRecord }
 }
+// Hermes keeps no per-turn log — its own store holds the figures — so it is a client without a parser.
+const SUPPORTED = new Set([...Object.keys(CLIENTS), 'hermes'])
 
 function applyLine(entry, line) {
   const { hints, apply } = CLIENTS[entry.session.client]
@@ -201,6 +212,11 @@ export async function readSessions({ sinceSeconds = DAY_SECONDS, roots = default
     if (info?.isFile() && info.mtimeMs >= cutoff) recent.push({ client, log, info })
   }
   const answer = await readLogs(recent, deadline)
+  const store = await hermesStore(roots.hermes, sinceSeconds, deadline)
+  answer.complete &&= store.complete
+  const catalog = await byDeadline(modelCatalog(roots.hermes), deadline)
+  answer.complete &&= catalog !== LATE
+  for (const row of store.rows) answer.sessions.push(hermesSession(row, null, catalog === LATE ? null : catalog))
   answer.sessions.sort((a, b) => String(b.lastActivity).localeCompare(String(a.lastActivity)))
   return answer
 }
@@ -254,7 +270,7 @@ export function agentsFrom(result) {
   return worktrees
     .filter((w) => w.isArchived !== true && typeof w.path === 'string' && w.path)
     .flatMap((w) => (Array.isArray(w.agents) ? w.agents : [])
-      .filter((agent) => CLIENTS[agent.agentType] && agent.hasLivePty === true && !agent.parentPaneKey)
+      .filter((agent) => SUPPORTED.has(agent.agentType) && agent.hasLivePty === true && !agent.parentPaneKey)
       .map((agent) => ({
         client: agent.agentType,
         path: w.path,
@@ -278,6 +294,213 @@ export async function pairedHosts() {
 /** Rows for agents whose logs cannot be read here, so they still show, with unknown figures. */
 export function unmeasured(agents) {
   return agents.map(({ client, path, name }) => ({ ...fresh(client, name), workspace: basename(path), name }))
+}
+
+/** The id without the aggregator prefix or the routing suffix: neither is part of the model's name. */
+function plainModel(model) {
+  return model.toLowerCase().split('/').pop().replace(/:[a-z0-9-]+$/, '')
+}
+
+const catalogs = new Map()
+const NO_CATALOG = { models: [], windows: new Map() }
+
+/** Hermes' models.dev cache, reread when its size or time changes, so a cache Hermes writes later is seen. */
+export async function modelCatalog(root) {
+  if (!root) return NO_CATALOG
+  const path = join(root, 'models_dev_cache.json')
+  const info = await stat(path).catch(() => null)
+  if (!info?.isFile()) return NO_CATALOG
+  const known = catalogs.get(path)
+  if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) return known
+  let models = []
+  try {
+    const cache = JSON.parse(await readFile(path, 'utf8'))
+    models = Object.values(cache ?? {}).flatMap((provider) => Object.entries(provider?.models ?? {}))
+  } catch {
+    // A read during Hermes' write fails, and the file can then keep that size and time, so nothing is kept.
+    return NO_CATALOG
+  }
+  const catalog = { size: info.size, mtimeMs: info.mtimeMs, models, windows: new Map() }
+  catalogs.set(path, catalog)
+  return catalog
+}
+
+/** The published window of a model id in that catalog; null when it carries none. */
+function publishedWindow(model, catalog) {
+  if (!model || !catalog) return null
+  if (catalog.windows.has(model)) return catalog.windows.get(model)
+  const { models } = catalog
+  const exact = models.find(([id, entry]) => id === model && Number.isFinite(entry?.limit?.context))
+  let window = exact ? exact[1].limit.context : null
+  if (window === null) {
+    // Providers publish the same model under a prefix or a suffix and disagree on the number:
+    // the value most of them carry is the safest of the published ones.
+    const wanted = plainModel(model)
+    const counts = new Map()
+    for (const [id, entry] of models) {
+      const found = entry?.limit?.context
+      if (Number.isFinite(found) && plainModel(id) === wanted) counts.set(found, (counts.get(found) ?? 0) + 1)
+    }
+    window = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+  }
+  catalog.windows.set(model, window)
+  return window
+}
+
+// Only a session a person types into owns a pane: not a cron, a chat adapter, a one-shot run or a subagent.
+const INTERACTIVE = ['local', 'cli', 'tui', 'desktop', 'gui']
+const FORK_MARKERS = ['_delegate_from', '_branched_from', '_reset_from']
+
+/** Columns that newer Hermes versions add; an older store is read without them. */
+const HERMES_PROBE = [
+  "select 'messages.' || name as name from pragma_table_info('messages')",
+  "union all select 'sessions.' || name from pragma_table_info('sessions')",
+  "union all select 'table.' || name from sqlite_master where type = 'table' and name = 'system_prompts'"
+].join('\n')
+
+/** One sqlite3 query, read-only, as JSON rows, within the time left; `complete` is false when it ran out. */
+async function hermesQuery(dbPath, sql, deadline) {
+  const budget = deadline - Date.now()
+  if (budget <= 0) return { rows: [], complete: false }
+  // The path is absolute, so sqlite3 never reads it as an option.
+  const { code, stdout, timedOut } = await run('sqlite3', ['-readonly', '-json', dbPath, sql], { deadlineMs: budget })
+  if (timedOut) return { rows: [], complete: false }
+  if (code !== 0 || !stdout.trim()) return { rows: [], complete: true }
+  try {
+    const rows = JSON.parse(stdout)
+    return { rows: Array.isArray(rows) ? rows : [], complete: true }
+  } catch {
+    return { rows: [], complete: true }
+  }
+}
+
+/**
+ * Hermes' session store, read-only: the figures and the title, never message text.
+ * `chars` is the system prompt plus the active messages and their tool calls, which is what the model is carrying.
+ */
+async function hermesStore(root, sinceSeconds, deadline) {
+  if (!root) return { rows: [], complete: true }
+  const dbPath = resolve(root, 'state.db')
+  const info = await byDeadline(stat(dbPath).catch(() => null), deadline)
+  if (info === LATE) return { rows: [], complete: false }
+  if (!info?.isFile()) return { rows: [], complete: true }
+  const probe = await hermesQuery(dbPath, HERMES_PROBE, deadline)
+  if (probe.rows.length === 0) return probe
+  const has = new Set(probe.rows.map((row) => row.name))
+  // An assistant turn can carry its whole message as tool-call arguments.
+  const sent = `length(coalesce(m.content, ''))${has.has('messages.tool_calls') ? " + length(coalesce(m.tool_calls, ''))" : ''}`
+  // A rewind marks rows inactive and /compress keeps a protected head before its summary. Without the
+  // column, the summary row is the best known start of the context.
+  const carried = has.has('messages.active')
+    ? 'm.active = 1'
+    : 'm.id >= coalesce((select max(id) from messages where session_id = s.id and _compressed_summary = 1), 0)'
+  const prompts = [
+    ...(has.has('table.system_prompts') && has.has('sessions.system_prompt_hash') ? ['sp.prompt'] : []),
+    ...(has.has('sessions.system_prompt') ? ['s.system_prompt'] : [])
+  ]
+  const promptChars = prompts.length > 0 ? `length(coalesce(${prompts.join(', ')}, ''))` : '0'
+  const prompt = prompts.includes('sp.prompt') ? 'left join system_prompts sp on sp.hash = s.system_prompt_hash' : ''
+  // A rotating compaction ends its segment with 'compression' and goes on in a child that keeps the source.
+  // A delegated, branched or reset child names its parent in a marker instead and owns no pane.
+  const config = "case when json_valid(s.model_config) then s.model_config else '{}' end"
+  const unmarked = has.has('sessions.model_config')
+    ? FORK_MARKERS.map((marker) => ` and json_extract(${config}, '$.${marker}') is null`).join('')
+    : ''
+  const lineage = has.has('sessions.end_reason')
+    ? [
+        "coalesce(s.end_reason, '') != 'compression'",
+        `(s.parent_session_id is null or (exists (select 1 from sessions p where p.id = s.parent_session_id and p.end_reason = 'compression')${unmarked}))`
+      ]
+    : ['s.parent_session_id is null']
+  // A session opened before its first turn has no activity yet, only its start.
+  const activity = 'coalesce(s.last_activity_at, s.started_at)'
+  const since = Math.floor(Date.now() / 1000 - sinceSeconds)
+  const sql = [
+    `select s.id, s.model, s.cwd, s.git_branch, s.title, ${activity} as last_activity_at,`,
+    `  ${promptChars} + coalesce((select sum(${sent})`,
+    `    from messages m where m.session_id = s.id and ${carried}), 0) as chars,`,
+    '  (select count(*) from messages m where m.session_id = s.id and m._compressed_summary = 1) as compactions',
+    `from sessions s ${prompt}`,
+    `where ${activity} >= ${since} and s.archived = 0 and s.source in (${INTERACTIVE.map((source) => `'${source}'`).join(', ')})`,
+    ...lineage.map((clause) => `  and ${clause}`),
+    `order by ${activity} desc limit ${HERMES_ROWS}`
+  ].join('\n')
+  return hermesQuery(dbPath, sql, deadline)
+}
+
+/** A store row as a session; the title is the name, because a folder repeats itself down the list. */
+function hermesSession(row, name, catalog) {
+  const chars = Number.isFinite(row.chars) ? row.chars : null
+  const current = chars === null ? null : Math.round(chars / HERMES_CHARS_PER_TOKEN)
+  const title = typeof row.title === 'string' && row.title.trim() ? row.title.trim() : null
+  return {
+    client: 'hermes',
+    sessionId: typeof row.id === 'string' && row.id ? row.id : (name ?? 'hermes'),
+    model: typeof row.model === 'string' && row.model ? row.model : null,
+    ...((title ?? name) && { name: title ?? name }),
+    workspace: typeof row.cwd === 'string' && row.cwd ? basename(row.cwd) : null,
+    branch: typeof row.git_branch === 'string' && row.git_branch ? row.git_branch : null,
+    lastActivity: Number.isFinite(row.last_activity_at) ? new Date(row.last_activity_at * 1000).toISOString() : null,
+    context: { current, peak: current, window: publishedWindow(row.model, catalog), source: current === null ? null : 'estimate' },
+    compactions: { count: Number.isFinite(row.compactions) ? row.compactions : 0, auto: 0, manual: 0 }
+  }
+}
+
+/**
+ * One row per Hermes pane: the newest session inside that worktree, taken, so no two panes share one.
+ */
+export function hermesSessions(rows, agents, catalog) {
+  const panes = agents.filter((agent) => agent.client === 'hermes')
+  if (panes.length === 0) return []
+  const roots = panes.map((pane) => pane.real ?? pane.path)
+  const taken = new Set()
+  return panes.map(({ path, name }, index) => {
+    const root = roots[index]
+    // A session in a worktree nested inside this checkout, as Orca lays them out, belongs to that worktree's pane.
+    const nested = roots.filter((other) => other !== root && inside(other, root))
+    const row = rows.find(
+      (candidate) => !taken.has(candidate.id) && inside(candidate.cwd, root) && !nested.some((other) => inside(candidate.cwd, other))
+    )
+    if (!row) return unmeasured([{ client: 'hermes', path, name }])[0]
+    taken.add(row.id)
+    return hermesSession(row, name, catalog)
+  })
+}
+
+/** The same rows for the panes Orca lists, read from the store this machine keeps. `complete` is false when it ran out of time. */
+export async function hermesRows(agents, root, { sinceSeconds = HERMES_SINCE_SECONDS, deadline = Date.now() + SCAN_DEADLINE_MS } = {}) {
+  const panes = agents.filter((agent) => agent.client === 'hermes')
+  if (panes.length === 0) return { sessions: [], complete: true }
+  const store = await hermesStore(root, sinceSeconds, deadline)
+  if (store.rows.length === 0) return { sessions: unmeasured(panes), complete: store.complete }
+  // Both sides compare as real paths, so a pane under a symlink such as macOS /var still finds its session.
+  const real = (path) => (typeof path === 'string' ? realpath(path).catch(() => path) : path)
+  const paths = await byDeadline(
+    Promise.all([
+      Promise.all(store.rows.map(async (row) => ({ ...row, cwd: await real(row.cwd) }))),
+      Promise.all(panes.map(async (pane) => ({ ...pane, real: await real(pane.path) })))
+    ]),
+    deadline
+  )
+  if (paths === LATE) return { sessions: unmeasured(panes), complete: false }
+  // A late model cache leaves the totals without a window.
+  const catalog = await byDeadline(modelCatalog(root), deadline)
+  return { sessions: hermesSessions(...paths, catalog === LATE ? null : catalog), complete: store.complete && catalog !== LATE }
+}
+
+const LATE = Symbol('late')
+
+/** The value of `work`, or LATE when the deadline passes first. */
+async function byDeadline(work, deadline) {
+  let timer
+  const late = new Promise((done) => {
+    timer = setTimeout(done, Math.max(0, deadline - Date.now()), LATE)
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** The first record of a log, which names its folder and whether it is a subagent. Never changes. */
@@ -343,10 +566,15 @@ async function liveFiles(agents, roots) {
 }
 
 /** Sessions of the agents in Orca's sidebar; the last 24 hours when Orca cannot list them. */
-export async function readLive({ roots = defaultRoots(), agents } = {}) {
+export async function readLive({ roots = defaultRoots(), agents, sinceSeconds = DAY_SECONDS } = {}) {
   const live = agents ?? (await liveAgents())
-  if (!live) return { ...(await readSessions({ roots })), live: false }
-  return { ...(await readLogs(await liveFiles(live, roots), Date.now() + SCAN_DEADLINE_MS)), live: true }
+  if (!live) return { ...(await readSessions({ roots, sinceSeconds })), live: false }
+  const deadline = Date.now() + SCAN_DEADLINE_MS
+  const answer = await readLogs(await liveFiles(live.filter((agent) => Boolean(CLIENTS[agent.client])), roots), deadline)
+  const hermes = await hermesRows(live, roots.hermes, { deadline })
+  answer.complete &&= hermes.complete
+  answer.sessions.push(...hermes.sessions)
+  return { ...answer, live: true }
 }
 
 /** `~` and `~/...` are in the home folder. */
@@ -355,18 +583,22 @@ export function expandHome(path, home = homedir()) {
   return path.startsWith('~/') ? join(home, path.slice(2)) : path
 }
 
-/** Runs a command with a hard deadline; `code` is null when it was killed or could not start. */
+/** Runs a command with a hard deadline; `code` is null when it was killed or could not start, `timedOut` when killed. */
 function run(command, args, { input = '', env = process.env, deadlineMs }) {
   const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'], env })
   const chunks = []
   child.stdout.on('data', (chunk) => chunks.push(chunk))
   child.stdin.on('error', () => {})
   child.stdin.end(input)
-  const timer = setTimeout(() => child.kill('SIGKILL'), deadlineMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    child.kill('SIGKILL')
+  }, deadlineMs)
   return new Promise((resolve) => {
     const done = (code) => {
       clearTimeout(timer)
-      resolve({ code, stdout: Buffer.concat(chunks).toString('utf8') })
+      resolve({ code, stdout: Buffer.concat(chunks).toString('utf8'), timedOut })
     }
     child.on('error', () => done(null))
     child.on('close', done)
@@ -418,9 +650,10 @@ function parseArgs(argv) {
     else if (flag === '--ssh-config') args.sshConfig = value
     else if (flag === '--claude-root') args.roots.claude = value
     else if (flag === '--codex-root') args.roots.codex = value
+    else if (flag === '--hermes-root') args.roots.hermes = value
     else throw new Error(`unknown option ${flag}`)
   }
-  if (!(args.sinceSeconds > 0)) throw new Error('--since needs a positive number of seconds')
+  if (!(Number.isFinite(args.sinceSeconds) && args.sinceSeconds > 0)) throw new Error('--since needs a positive number of seconds')
   return args
 }
 

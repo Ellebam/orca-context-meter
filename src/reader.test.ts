@@ -1,13 +1,18 @@
 // `orca plugin test .` runs this in Node. The sample logs in test-data/ copy each client's record
 // shapes with invented numbers and a marker in place of message text.
 import { assert, test } from 'orca/testing'
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { mock } from 'node:test'
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { agentsFrom, readLive, readRemote, readSessions, unmeasured } from './reader.mjs'
+import { agentsFrom, hermesRows, hermesSessions, readLive, readRemote, readSessions, unmeasured } from './reader.mjs'
 
 const SAMPLES = fileURLToPath(new URL('../test-data', import.meta.url))
+const READER = fileURLToPath(new URL('./reader.mjs', import.meta.url))
 const NEVER = 'MESSAGE-TEXT-NEVER-OUTPUT'
 
 /** A fresh copy, so every log is inside the 24-hour window whenever the checkout was made. */
@@ -76,20 +81,21 @@ test("Claude Code's window follows Orca's rule: [1m] or a bare first-party name 
   assert.deepEqual([by.bare, by.tagged, by.gateway, by['gateway-past-200k']], [1000000, 1000000, 200000, 1000000])
 })
 
-test("Orca's sidebar gives one agent per live main pane of Claude Code or Codex, with the workspace name", () => {
+test("Orca's sidebar gives one agent per live main pane of a supported client, with the workspace name", () => {
   const pane = (agentType: string, extra = {}) => ({ agentType, hasLivePty: true, parentPaneKey: null, ...extra })
   const result = {
     worktrees: [
       { path: '/w/api-12-fix', displayName: 'api-12-fix', agents: [pane('codex'), pane('codex', { parentPaneKey: 'p1' })] },
       { path: '/w/main', displayName: 'main-dispatcher', agents: [pane('claude'), pane('claude', { hasLivePty: false })] },
       { path: '/w/old', displayName: 'old', isArchived: true, agents: [pane('codex')] },
-      { path: '/w/other', agents: [pane('gemini'), pane('claude')] }
+      { path: '/w/other', agents: [pane('gemini'), pane('claude'), pane('hermes')] }
     ]
   }
   assert.deepEqual(agentsFrom(result), [
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
     { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
-    { client: 'claude', path: '/w/other', name: 'other' }
+    { client: 'claude', path: '/w/other', name: 'other' },
+    { client: 'hermes', path: '/w/other', name: 'other' }
   ])
   assert.deepEqual(agentsFrom(null), [])
   const [row] = unmeasured([{ client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' }])
@@ -104,7 +110,8 @@ test('live mode shows each sidebar agent once, from its main session, never a su
   const agents = [
     { client: 'codex', path: '/work/sample-codex', name: 'sample-codex' },
     { client: 'claude', path: '/work/sample-task', name: 'Sample task' },
-    { client: 'codex', path: '/work/no-logs-yet', name: 'no-logs-yet' }
+    { client: 'codex', path: '/work/no-logs-yet', name: 'no-logs-yet' },
+    { client: 'gemini', path: '/work/sample-codex', name: 'unsupported' }
   ]
   const answer = await readLive({ roots, agents })
   assert.equal(answer.live, true)
@@ -115,4 +122,210 @@ test('live mode shows each sidebar agent once, from its main session, never a su
     ['codex', 'no-logs-yet', 'no-logs-yet', null]
   ], 'a live agent without a log yet still has its row')
   assert.deepEqual((await readLive({ roots, agents: [] })).sessions, [], 'no live agent, no row')
+})
+
+test('a Hermes pane takes the newest session in its worktree that no other pane took, a nested worktree first', () => {
+  const row = (id: string, source: string, minutesAgo: number, extra = {}) => ({
+    id,
+    source,
+    cwd: '/work/app',
+    git_branch: null,
+    title: id,
+    last_activity_at: 1000 - minutesAgo * 60,
+    chars: 4000,
+    compactions: 0,
+    ...extra
+  })
+  const rows = [
+    row('h-main', 'local', 2, { git_branch: 'feat/1', title: 'Refactor the checkout', chars: 6000, compactions: 1 }),
+    row('h-second', 'local', 3, { title: null, chars: null })
+  ]
+  const panes = [
+    { client: 'hermes', path: '/work/app', name: 'app' },
+    { client: 'hermes', path: '/work/app', name: 'app' },
+    { client: 'hermes', path: '/work/elsewhere', name: 'elsewhere' }
+  ]
+  const sessions = hermesSessions(rows, panes, null)
+  // A fresh Hermes session has no title yet, so it keeps the pane's name.
+  assert.deepEqual(sessions.map((s) => s.name), ['Refactor the checkout', 'app', 'elsewhere'])
+  assert.deepEqual(sessions.map((s) => s.sessionId), ['h-main', 'h-second', 'elsewhere'])
+  // About four characters per token, counted from the last compaction, and flagged as an estimate.
+  assert.deepEqual(sessions[0].context, { current: 1500, peak: 1500, window: null, source: 'estimate' })
+  assert.deepEqual([sessions[0].branch, sessions[0].compactions.count], ['feat/1', 1])
+  assert.deepEqual(sessions[1].context, { current: null, peak: null, window: null, source: null }, 'no size, no estimate')
+  assert.deepEqual([sessions[2].context.current, sessions[2].compactions.count], [null, 0])
+  assert.deepEqual(hermesSessions(rows, [], null), [], 'no pane, no row')
+  // The checkout pane comes first, but the newer sessions belong to the worktree inside it.
+  const feat = [row('h-feat', 'cli', 1, { cwd: '/repo/.worktrees/feat' }), row('h-feat-old', 'cli', 2, { cwd: '/repo/.worktrees/feat' })]
+  const nestedPanes = [{ client: 'hermes', path: '/repo', name: 'repo' }, { client: 'hermes', path: '/repo/.worktrees/feat', name: 'feat' }]
+  const nested = (list: typeof rows) => hermesSessions(list, nestedPanes, null).map((s) => s.sessionId)
+  assert.deepEqual(nested([...feat, row('h-repo', 'cli', 5, { cwd: '/repo' })]), ['h-repo', 'h-feat'])
+  assert.deepEqual(nested(feat), ['repo', 'h-feat'], 'the checkout without its own session stays unmeasured')
+})
+
+const NOW = Math.floor(Date.now() / 1000)
+type Row = Record<string, string | number | null>
+const sql = (value: string | number | null) =>
+  value === null ? 'null' : typeof value === 'number' ? String(value) : `'${value.replace(/'/g, "''")}'`
+const insert = (table: string, row: Row) =>
+  `insert into ${table} (${Object.keys(row).join(', ')}) values (${Object.values(row).map(sql).join(', ')});`
+
+/** A Hermes home with the store columns the reader uses; `legacy` leaves out those newer Hermes versions add. */
+function hermesHome(sessions: Row[], messages: Row[] = [], { legacy = false, prompts = [] as Row[], root = mkdtempSync(join(tmpdir(), 'context-meter-hermes-')) } = {}) {
+  mkdirSync(root, { recursive: true })
+  const statements = [
+    `create table sessions (id text primary key, source text not null, model text, system_prompt text,${legacy ? '' : ' system_prompt_hash text,'}
+      parent_session_id text, started_at real not null, cwd text, git_branch text, title text, last_activity_at real,
+      archived integer not null default 0${legacy ? '' : ', end_reason text, model_config text'});`,
+    `create table messages (id integer primary key autoincrement, session_id text not null, role text not null default 'user',
+      content text, _compressed_summary integer not null default 0${legacy ? '' : ', tool_calls text, active integer not null default 1'});`,
+    ...(legacy ? [] : ['create table system_prompts (hash text primary key, prompt text not null);']),
+    ...prompts.map((row) => insert('system_prompts', row)),
+    ...sessions.map((row) => insert('sessions', { source: 'cli', started_at: NOW, last_activity_at: NOW, cwd: '/work/app', ...row })),
+    ...messages.map((row) => insert('messages', row))
+  ]
+  execFileSync('sqlite3', [join(root, 'state.db')], { input: statements.join('\n') })
+  return root
+}
+
+const none = join(tmpdir(), 'context-meter-no-logs')
+
+test('a Hermes estimate counts the prompt and the active messages of the current segment, an older store those since its last compaction', async () => {
+  const text = (char: string, length: number) => char.repeat(length)
+  // /compress keeps a protected head before its summary, and a rewind marks later rows inactive.
+  const root = hermesHome(
+    [
+      { id: 'current', system_prompt_hash: 'p1', title: 'Current' },
+      { id: 'opened', title: null, last_activity_at: null },
+      { id: 'nightly', source: 'cron', title: 'Nightly' },
+      { id: 'quick', source: 'oneshot', title: 'Quick' },
+      { id: 'old', title: 'Old', last_activity_at: NOW - 7200, started_at: NOW - 7200 },
+      // A rotating compaction ends the segment and goes on in a child. A delegated child names its parent.
+      { id: 'rotated', title: 'Rotated', end_reason: 'compression', last_activity_at: NOW - 60 },
+      { id: 'segment', title: 'Rotated', parent_session_id: 'rotated' },
+      { id: 'worker', title: 'Worker', parent_session_id: 'rotated', model_config: '{"_delegate_from": "rotated"}' }
+    ],
+    [
+      { session_id: 'rotated', content: text('o', 8000) },
+      { session_id: 'segment', content: text('s', 400) },
+      { session_id: 'segment', content: null, tool_calls: text('c', 400) },
+      { session_id: 'current', content: text('h', 400) },
+      { session_id: 'current', content: text('s', 400), _compressed_summary: 1 },
+      { session_id: 'current', content: text('a', 800) },
+      { session_id: 'current', content: text('r', 4000), active: 0 }
+    ],
+    { prompts: [{ hash: 'p1', prompt: text('p', 400) }] }
+  )
+  const answer = await readSessions({ roots: { claude: none, codex: none, hermes: root }, sinceSeconds: 3600 })
+  assert.equal(answer.complete, true)
+  const by = Object.fromEntries(answer.sessions.map((s) => [s.sessionId, s]))
+  assert.deepEqual(Object.keys(by).sort(), ['current', 'opened', 'segment'], 'a cron, a one-shot run, a worker, an ended segment and an old session stay out')
+  assert.deepEqual([by.current.context.current, by.current.compactions.count], [500, 1])
+  assert.equal(by.segment.context.current, 200, 'tool-call arguments count')
+  assert.deepEqual([by.opened.context.current, by.opened.lastActivity], [0, new Date(NOW * 1000).toISOString()])
+
+  const legacy = hermesHome(
+    [{ id: 'legacy', system_prompt: text('p', 400) }],
+    [
+      { session_id: 'legacy', content: text('o', 4000) },
+      { session_id: 'legacy', content: text('s', 400), _compressed_summary: 1 },
+      { session_id: 'legacy', content: text('a', 800) }
+    ],
+    { legacy: true }
+  )
+  const older = await readSessions({ roots: { claude: none, codex: none, hermes: legacy }, sinceSeconds: 3600 })
+  assert.deepEqual(older.sessions.map((s) => [s.sessionId, s.context.current]), [['legacy', 400]])
+
+  const bare = hermesHome([{ id: 'bare' }], [{ session_id: 'bare', content: text('a', 400) }], { legacy: true })
+  execFileSync('sqlite3', [join(bare, 'state.db'), 'alter table sessions drop column system_prompt'])
+  const promptless = await readSessions({ roots: { claude: none, codex: none, hermes: bare }, sinceSeconds: 3600 })
+  assert.deepEqual(promptless.sessions.map((s) => [s.sessionId, s.context.current]), [['bare', 100]], 'a store without a prompt column')
+})
+
+test('a Hermes pane finds its session through a symlink past newer crons and one-shot runs, and a spent deadline leaves it unmeasured', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'context-meter-pane-'))
+  mkdirSync(join(work, 'app'))
+  mkdirSync(join(work, 'cron-only'))
+  symlinkSync(join(work, 'app'), join(work, 'linked'))
+  const real = realpathSync(work)
+  const root = hermesHome(
+    [
+      { id: 'main', cwd: join(real, 'app'), title: null, model: 'vendor/model-x', last_activity_at: NOW - 60 },
+      { id: 'quick', source: 'oneshot', cwd: join(real, 'app') },
+      // More newer cron runs than one query returns.
+      ...Array.from({ length: 400 }, (_, i) => ({ id: `nightly-${i}`, source: 'cron', cwd: join(real, 'cron-only') }))
+    ],
+    [{ session_id: 'main', content: 'x'.repeat(4000) }]
+  )
+  const panes = [
+    { client: 'hermes', path: join(work, 'linked'), name: 'linked-pane' },
+    { client: 'hermes', path: join(work, 'cron-only'), name: 'cron-pane' }
+  ]
+  const first = await hermesRows(panes, root)
+  assert.equal(first.complete, true)
+  assert.deepEqual(first.sessions.map((s) => [s.sessionId, s.name, s.context.current, s.context.window]), [
+    ['main', 'linked-pane', 1000, null],
+    ['cron-pane', 'cron-pane', null, null]
+  ])
+
+  // Hermes writes its models.dev cache after the worker started, then updates it.
+  const cache = (context: number) => JSON.stringify({ vendor: { models: { 'model-x': { limit: { context } } } } })
+  writeFileSync(join(root, 'models_dev_cache.json'), cache(64000))
+  assert.equal((await hermesRows(panes, root)).sessions[0].context.window, 64000)
+  writeFileSync(join(root, 'models_dev_cache.json'), cache(1048576))
+  assert.equal((await hermesRows(panes, root)).sessions[0].context.window, 1048576)
+
+  const late = await hermesRows(panes, root, { deadline: Date.now() - 1 })
+  assert.equal(late.complete, false)
+  assert.deepEqual(late.sessions.map((s) => [s.name, s.context.current]), [['linked-pane', null], ['cron-pane', null]])
+})
+
+test('the command line refuses an endless window and reads a Hermes root that looks like an option as a path', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'context-meter-cwd-'))
+  hermesHome([{ id: 'dashed' }], [{ session_id: 'dashed', content: 'x'.repeat(400) }], { root: join(cwd, '-store') })
+  const reader = (...args: string[]) => spawnSync(process.execPath, [READER, '--json', ...args], { encoding: 'utf8', cwd })
+  const endless = reader('--since', 'Infinity')
+  assert.deepEqual([endless.status, endless.stderr], [2, 'reader: --since needs a positive number of seconds\n'])
+  const option = reader('--since', '60', '--claude-root', none, '--codex-root', none, '--hermes-root', '-store')
+  assert.equal(option.status, 0)
+  assert.deepEqual(JSON.parse(option.stdout).sessions.map((s: { sessionId: string; context: { current: number } }) => [s.sessionId, s.context.current]), [['dashed', 100]])
+})
+
+test('a Hermes scan keeps to its deadline while it checks the store, resolves paths and reads the model cache, and rereads a cache it failed to read', async () => {
+  const root = hermesHome([{ id: 'main', model: 'vendor/model-x' }], [{ session_id: 'main', content: 'x'.repeat(4000) }])
+  writeFileSync(join(root, 'models_dev_cache.json'), JSON.stringify({ vendor: { models: { 'model-x': { limit: { context: 64000 } } } } }))
+  const panes = [{ client: 'hermes', path: '/work/app', name: 'app' }]
+  // A slow network mount answers long after the panel gave up.
+  const hang = (name: 'stat' | 'realpath' | 'readFile') => {
+    mock.restoreAll()
+    mock.method(fsp, name, (path: string) => new Promise((done) => setTimeout(done, 5000, name === 'realpath' ? path : '{}').unref()))
+    syncBuiltinESMExports()
+  }
+  try {
+    hang('stat')
+    const store = await hermesRows(panes, root, { deadline: Date.now() + 1000 })
+    assert.deepEqual([store.complete, store.sessions[0].context.current], [false, null])
+    hang('realpath')
+    const started = Date.now()
+    const paths = await hermesRows(panes, root, { deadline: started + 1000 })
+    assert.ok(Date.now() - started < 3000, 'returns at the deadline')
+    assert.deepEqual([paths.complete, paths.sessions[0].context.current], [false, null])
+    hang('readFile')
+    const cache = await hermesRows(panes, root, { deadline: Date.now() + 1000 })
+    assert.deepEqual([cache.complete, cache.sessions[0].context.current, cache.sessions[0].context.window], [false, 1000, null], 'totals without a window')
+    // A read that fails while Hermes writes the cache is tried again, even when the file keeps its size and time.
+    mock.restoreAll()
+    mock.method(fsp, 'readFile', async () => {
+      throw new Error('busy')
+    })
+    syncBuiltinESMExports()
+    writeFileSync(join(root, 'models_dev_cache.json'), JSON.stringify({ vendor: { models: { 'model-x': { limit: { context: 128000 } } } } }))
+    assert.equal((await hermesRows(panes, root)).sessions[0].context.window, null)
+    mock.restoreAll()
+    syncBuiltinESMExports()
+    assert.equal((await hermesRows(panes, root)).sessions[0].context.window, 128000)
+  } finally {
+    mock.restoreAll()
+    syncBuiltinESMExports()
+  }
 })
