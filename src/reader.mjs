@@ -311,10 +311,11 @@ async function orca(args) {
 /**
  * The agents of Orca's sidebar: each live pane of a supported client, with its workspace's name. Orca lists subagents
  * inside their parent's row, and `parentPaneKey` only names the coordinator that dispatched a pane, so it filters nothing.
+ * Null without a worktree list, because then Orca listed nothing.
  */
 export function agentsFrom(result) {
-  const worktrees = Array.isArray(result?.worktrees) ? result.worktrees : []
-  return worktrees
+  if (!Array.isArray(result?.worktrees)) return null
+  return result.worktrees
     .filter((w) => w.isArchived !== true && typeof w.path === 'string' && w.path)
     .flatMap((w) => (Array.isArray(w.agents) ? w.agents : [])
       .filter((agent) => SUPPORTED.has(agent.agentType) && agent.hasLivePty === true)
@@ -328,7 +329,7 @@ export function agentsFrom(result) {
 /** Orca's sidebar agents on this machine, or on a paired Orca named by `environment`; null when Orca cannot say. */
 export async function liveAgents(environment) {
   const result = await orca(['worktree', 'ps', '--limit', '1000', ...(environment ? ['--environment', environment] : [])])
-  return result ? agentsFrom(result) : null
+  return agentsFrom(result)
 }
 
 /** The names of the Orca servers this Orca is paired with. */
@@ -587,7 +588,15 @@ async function newestFirst(paths) {
  * Orca exposes no conversation per pane, so this index is the only link from a pane to its log.
  */
 async function agyLogs(root) {
-  const index = join(root, 'cache', 'last_conversations.json')
+  // Every read stays inside agy's own folder, also when a link in it points elsewhere.
+  const base = await realpath(root).catch(() => null)
+  if (!base) return []
+  const own = async (path) => {
+    const real = await realpath(path).catch(() => null)
+    return real?.startsWith(`${base}/`) ? [real] : []
+  }
+  const [index] = await own(join(root, 'cache', 'last_conversations.json'))
+  if (!index) return []
   const info = await stat(index).catch(() => null)
   if (!info?.isFile() || info.size > AGY_INDEX_LIMIT) return []
   let map
@@ -601,8 +610,8 @@ async function agyLogs(root) {
   for (const [workspace, id] of Object.entries(map)) {
     if (typeof id !== 'string' || !AGY_ID.test(id)) continue
     const dir = join(root, 'brain', id, '.system_generated', 'logs')
-    const [log] = await newestFirst([join(dir, 'transcript_full.jsonl')])
-    const found = log ?? (await newestFirst([join(dir, 'transcript.jsonl')]))[0]
+    const [log] = await newestFirst(await own(join(dir, 'transcript_full.jsonl')))
+    const found = log ?? (await newestFirst(await own(join(dir, 'transcript.jsonl'))))[0]
     if (found) logs.push({ workspace, ...found })
   }
   return logs.sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)

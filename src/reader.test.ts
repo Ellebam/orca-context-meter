@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { mock } from 'node:test'
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -119,7 +119,7 @@ test("Orca's sidebar gives one agent per live pane of a supported client, dispat
     { client: 'antigravity', path: '/w/site', name: 'site-5' },
     { client: 'antigravity', path: '/w/site', name: 'site-5' }
   ])
-  assert.deepEqual(agentsFrom(null), [])
+  assert.deepEqual([agentsFrom(null), agentsFrom({}), agentsFrom({ worktrees: [] })], [null, null, []], 'no worktree list, no listing')
   const [row] = unmeasured([{ client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' }])
   assert.deepEqual([row.name, row.workspace, row.context.current, row.compactions.count], ['api-12-fix', 'api-12-fix', null, 0])
 })
@@ -408,6 +408,22 @@ test('an agy pane reads the conversation agy names for its worktree, and its fig
     [['agy-task', 'agy-sample', 1500], ['agy-task', 'agy-task', null], ['work', 'agy-other', null]], 'own conversation first')
   const missing = await readLive({ roots: { ...roots, antigravity: join(roots.antigravity, 'missing') }, agents: [pane('agy-task')] })
   assert.deepEqual(missing.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'no agy data keeps the row')
+  // A link inside agy's folder that leads out of it is never followed, for the transcripts and for the index.
+  const linked = samples()
+  const outside = mkdtempSync(join(tmpdir(), 'context-meter-outside-'))
+  cpSync(join(linked.antigravity, 'brain'), join(outside, 'brain'), { recursive: true })
+  rmSync(join(linked.antigravity, 'brain'), { recursive: true })
+  symlinkSync(join(outside, 'brain'), join(linked.antigravity, 'brain'))
+  const escaped = await readLive({ roots: linked, agents: [pane('agy-task')] })
+  assert.deepEqual(escaped.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'a transcript outside agy stays unread')
+  const index2 = join(linked.antigravity, 'cache/last_conversations.json')
+  cpSync(index2, join(outside, 'index.json'))
+  rmSync(join(linked.antigravity, 'brain'))
+  cpSync(join(outside, 'brain'), join(linked.antigravity, 'brain'), { recursive: true })
+  rmSync(index2)
+  symlinkSync(join(outside, 'index.json'), index2)
+  const relinked = await readLive({ roots: linked, agents: [pane('agy-task')] })
+  assert.deepEqual(relinked.sessions.map((s) => [s.name, s.context.current]), [['agy-task', null]], 'an index outside agy stays unread')
   // From the third clock read on, the scan deadline has passed: the live scan reads one log, the 24-hour scan none.
   const now = Date.now
   let reads = 0
