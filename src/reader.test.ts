@@ -8,7 +8,7 @@ import { mock } from 'node:test'
 import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { agentsFrom, hermesRows, hermesSessions, readLive, readRemote, readSessions, unmeasured } from './reader.mjs'
 
 const SAMPLES = fileURLToPath(new URL('../test-data', import.meta.url))
@@ -65,6 +65,21 @@ test('a remote host must be a plain name, and an unreachable one is unavailable,
   chmodSync(sshConfig, 0o600)
   const closed = await readRemote('closed-port', { sshConfig })
   assert.deepEqual([closed.available, closed.reason, closed.sessions], [false, 'ssh exit 255', []])
+})
+
+test("a remote reader's own reason survives its exit code 1", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'context-meter-fake-ssh-'))
+  const answer = { schema: 1, host: 'local', available: false, reason: 'Orca did not list its agents', sessions: [], live: false }
+  writeFileSync(join(dir, 'ssh'), `#!/bin/sh\ncat >/dev/null\necho '${JSON.stringify(answer)}'\nexit 1\n`)
+  chmodSync(join(dir, 'ssh'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path}`
+  try {
+    const silent = await readRemote('paired', { live: true })
+    assert.deepEqual([silent.host, silent.available, silent.reason, silent.sessions], ['paired', false, 'Orca did not list its agents', []])
+  } finally {
+    process.env.PATH = path
+  }
 })
 
 test("Claude Code's window follows Orca's rule: [1m] or a bare first-party name is 1M, a gateway 200k", async () => {
@@ -124,7 +139,7 @@ test('live mode shows each sidebar agent once, from its main session, never a su
     { client: 'gemini', path: '/work/sample-codex', name: 'unsupported' }
   ]
   const answer = await readLive({ roots, agents })
-  assert.equal(answer.live, true)
+  assert.deepEqual([answer.available, answer.live], [true, true])
   const rows = answer.sessions.map((s) => [s.client, s.sessionId, s.name, s.context.current]).sort()
   assert.deepEqual(rows, [
     ['claude', 'claude-sample', 'Sample task', 800],
@@ -302,6 +317,21 @@ test('the command line refuses an endless window and reads a Hermes root that lo
   const option = reader('--since', '60', '--claude-root', none, '--codex-root', none, '--hermes-root', '-store')
   assert.equal(option.status, 0)
   assert.deepEqual(JSON.parse(option.stdout).sessions.map((s: { sessionId: string; context: { current: number } }) => [s.sessionId, s.context.current]), [['dashed', 100]])
+})
+
+test('the command line exits 1 in live mode when Orca cannot list its agents', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'context-meter-no-orca-'))
+  const preload = join(cwd, 'no-orca.mjs')
+  writeFileSync(preload, [
+    "import fs from 'node:fs'",
+    "import { syncBuiltinESMExports } from 'node:module'",
+    'const real = fs.existsSync',
+    "fs.existsSync = (path) => (/Orca\\.app|orca-ide/.test(String(path)) ? false : real(path))",
+    'syncBuiltinESMExports()'
+  ].join('\n'))
+  const silent = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, READER, '--json', '--live'], { encoding: 'utf8', cwd })
+  const answer = JSON.parse(silent.stdout)
+  assert.deepEqual([silent.status, answer.available, answer.live, answer.reason, answer.sessions], [1, false, false, 'Orca did not list its agents', []])
 })
 
 test('a Hermes scan keeps to its deadline while it checks the store, resolves paths and reads the model cache, and rereads a cache it failed to read', async () => {

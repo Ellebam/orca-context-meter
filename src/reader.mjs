@@ -658,7 +658,7 @@ export async function readLive({ roots = defaultRoots(), agents } = {}) {
   const hermes = await hermesRows(live, roots.hermes, { deadline })
   answer.complete &&= hermes.complete
   answer.sessions.push(...hermes.sessions)
-  return { ...answer, live: true }
+  return { ...answer, available: true, live: true }
 }
 
 /** `~` and `~/...` are in the home folder. */
@@ -706,16 +706,19 @@ export async function readRemote(host, { sinceSeconds = DAY_SECONDS, sshConfig =
   const remote = ['/bin/zsh', '-lc', command].map((part) => `'${part.replace(/'/g, `'\\''`)}'`).join(' ')
   const args = [...(sshConfig ? ['-F', expandHome(sshConfig)] : []), ...options, '--', host, remote]
   const { code, stdout } = await run('ssh', args, { input: source, deadlineMs: SSH_DEADLINE_MS })
-  if (code !== 0) return unavailable(host, code === null ? 'ssh did not finish' : `ssh exit ${code}`)
+  if (code === null) return unavailable(host, 'ssh did not finish')
+  let answer = null
   try {
-    const answer = JSON.parse(stdout)
-    if (answer?.schema !== SCHEMA || !Array.isArray(answer.sessions)) {
-      return unavailable(host, 'unexpected reader output')
-    }
-    return { ...answer, host, available: true }
-  } catch {
-    return unavailable(host, 'unreadable reader output')
+    answer = JSON.parse(stdout)
+  } catch {}
+  const valid = answer?.schema === SCHEMA && Array.isArray(answer.sessions)
+  // The reader exits 1 with its own reason when it cannot answer, such as when that host's Orca lists no agents.
+  if (code === 1 && valid && answer.available === false && typeof answer.reason === 'string') {
+    return unavailable(host, answer.reason)
   }
+  if (code !== 0) return unavailable(host, `ssh exit ${code}`)
+  if (!valid) return unavailable(host, answer === null ? 'unreadable reader output' : 'unexpected reader output')
+  return { ...answer, host, available: true }
 }
 
 function parseArgs(argv) {
@@ -746,7 +749,9 @@ async function main(argv) {
   const args = parseArgs(argv)
   const answer = args.host
     ? await readRemote(args.host, args)
-    : { available: true, ...(await (args.live ? readLive(args) : readSessions(args))) }
+    : args.live
+      ? await readLive(args)
+      : { available: true, ...(await readSessions(args)) }
   process.stdout.write(`${JSON.stringify(answer)}\n`)
   return answer.available ? 0 : 1
 }
