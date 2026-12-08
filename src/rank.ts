@@ -1,4 +1,6 @@
 // How agents are named and ordered, shared by the panel and the status bar.
+import { count, percent, type Language } from './i18n'
+
 type Ranked = {
   client?: string
   sessionId: string
@@ -30,12 +32,13 @@ export function shortName(s: Ranked): string {
   return name?.match(/^.*?-\d+(?=-|$)/)?.[0] ?? name ?? s.sessionId.slice(0, 8)
 }
 
-export function tokens(value: number | null): string {
-  return value === null ? '–' : `${Math.round(value / 1000)}k`
+export function tokens(value: number | null, language: Language = 'en'): string {
+  return value === null ? '–' : `${count(language, Math.round(value / 1000))}k`
 }
 
 /** Share of the window first, count in brackets; the count alone when the window is unknown. */
-export function contextText(s: Ranked): string {
+export function contextText(s: Ranked, language: Language = 'en'): string {
   const fraction = share(s)
-  return fraction === null ? tokens(s.context.current) : `${Math.round(fraction * 100)}% (${tokens(s.context.current)})`
+  const size = tokens(s.context.current, language)
+  return fraction === null ? size : `${percent(language, Math.round(fraction * 100))} (${size})`
 }

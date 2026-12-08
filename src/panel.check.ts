@@ -45,5 +45,6 @@ const hosts = [
 
 export default defineCheck({
   sessions: { requests: { 'meter.read': () => ({ hosts }) } },
+  arabic: { settings: { language: 'ar' }, requests: { 'meter.read': () => ({ hosts }) } },
   empty: { requests: { 'meter.read': () => ({ hosts: [{ host: 'local', available: true, complete: true, sessions: [] }] }) } }
 })
