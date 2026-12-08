@@ -1,47 +1,215 @@
 <!doctype html>
-<!-- Source of cover.png (1600x1000). The panel mirrors src/panel.tsx with the invented sessions of src/panel.check.ts. -->
+<!-- Source of cover.png (1600x1000). The panel mirrors src/panel.tsx and src/worker.ts with the invented sessions of src/panel.check.ts. -->
 <meta charset="utf-8">
 <style>
-  html, body { margin: 0; width: 1600px; height: 1000px; background: #121318; }
-  body { display: flex; align-items: center; gap: 80px; padding: 0 100px; box-sizing: border-box;
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; color: #e8eaf0; }
-  .text { flex: 1; }
-  .icon { width: 112px; height: 112px; }
-  h1 { font-size: 84px; margin: 36px 0 20px; letter-spacing: -1.5px; }
-  p { font-size: 34px; line-height: 1.4; color: #aab0bd; margin: 0 0 28px; }
-  ul { list-style: none; padding: 0; margin: 0; font-size: 28px; line-height: 1.9; color: #cfd3dc; }
-  li span { color: #4fd1a5; margin-right: 14px; }
-  .panel { width: 640px; background: #1b1b1d; border: 1px solid #2c2d33; border-radius: 22px; padding: 30px 30px 26px;
-    box-sizing: border-box; box-shadow: 0 30px 80px rgba(0,0,0,.55); font-size: 25px; }
-  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 26px; }
-  .top b { font-size: 30px; }
-  .top span { font-size: 25px; color: #e8eaf0; }
-  .row { display: flex; align-items: center; gap: 14px; height: 54px; }
-  .row img, .row .logo { width: 26px; height: 26px; flex: none; }
-  .name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  html, body {
+    margin: 0;
+    width: 1600px;
+    height: 1000px;
+    background:
+      radial-gradient(900px 640px at 74% 46%, rgba(91, 91, 214, 0.14), transparent 70%),
+      radial-gradient(640px 480px at 18% 82%, rgba(79, 209, 165, 0.08), transparent 70%),
+      #111217;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    gap: 72px;
+    padding: 0 92px;
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    color: #e8eaf0;
+    -webkit-font-smoothing: antialiased;
+  }
+  .text { flex: 1; min-width: 0; }
+  .icon {
+    width: 96px;
+    height: 96px;
+    border-radius: 22px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  h1 {
+    font-size: 76px;
+    line-height: 1.05;
+    margin: 30px 0 18px;
+    letter-spacing: -1.8px;
+    color: #f3f5f9;
+  }
+  p {
+    font-size: 31px;
+    line-height: 1.38;
+    color: #aab0bd;
+    margin: 0 0 26px;
+  }
+  .agents {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 0 0 32px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 15px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    font-size: 20px;
+    font-weight: 500;
+    color: #d9dde7;
+  }
+  .pill img { width: 18px; height: 18px; object-fit: contain; }
+  ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    font-size: 25px;
+    line-height: 1.85;
+    color: #cfd3dc;
+  }
+  li span { color: #4fd1a5; margin-right: 12px; }
+  .preview {
+    width: 660px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .panel {
+    background: #1b1b1e;
+    border: 1px solid #2d2e36;
+    border-radius: 22px;
+    padding: 26px 28px 22px;
+    box-sizing: border-box;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+    font-size: 22px;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 18px;
+  }
+  .top b { font-size: 27px; color: #f3f5f9; }
+  .top span { font-size: 21px; color: #b7bcc8; }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    height: 48px;
+  }
+  .row img, .row .logo { width: 22px; height: 22px; flex: none; object-fit: contain; }
+  .name {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .name i { font-style: normal; color: #8b8f99; }
-  .ctx { width: 190px; text-align: right; flex: none; }
-  .cmp { width: 70px; text-align: right; flex: none; }
+  .ctx {
+    width: 170px;
+    text-align: right;
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .cmp {
+    width: 64px;
+    text-align: right;
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
   .zero { color: #8b8f99; }
-  .head { color: #8b8f99; font-size: 19px; letter-spacing: .6px; height: 40px; border-bottom: 1px solid #2c2d33; margin-bottom: 8px; }
+  .head {
+    color: #8b8f99;
+    font-size: 16px;
+    letter-spacing: 0.7px;
+    height: 36px;
+    border-bottom: 1px solid #2d2e36;
+    margin-bottom: 6px;
+  }
+  .statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #18181b;
+    border: 1px solid #2b2c33;
+    border-radius: 14px;
+    padding: 12px 20px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+    font-size: 16.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .sb-label {
+    font-size: 13px;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: #7d828e;
+    flex: none;
+  }
+  .sb-items {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+  .sb-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #cfd3dc;
+  }
+  .sb-item.warn { color: #f5b942; font-weight: 600; }
+  .sb-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #8b8f99;
+    flex: none;
+  }
+  .sb-item.warn .sb-dot { background: #f5b942; }
 </style>
 <div class="text">
   <img class="icon" src="icon.png" alt="">
   <h1>Context Meter</h1>
   <p>How full every coding agent's context is, at a glance.</p>
+  <div class="agents">
+    <span class="pill"><img src="claude.png" alt="">Claude Code</span>
+    <span class="pill"><img src="openai.png" alt="">Codex</span>
+    <span class="pill"><img src="icon.png" alt="">Hermes</span>
+    <span class="pill"><img src="icon.png" alt="">Antigravity</span>
+  </div>
   <ul>
-    <li><span>●</span>Every agent in Orca's sidebar</li>
     <li><span>●</span>Fullest context first, compactions beside it</li>
-    <li><span>●</span>Paired machines too, no setup</li>
+    <li><span>●</span>Top three in Orca's status bar, yellow at 70%, red at 90%</li>
+    <li><span>●</span>Paired machines over SSH, no setup</li>
+    <li><span>●</span>Nine languages built in, English by default</li>
   </ul>
 </div>
-<div class="panel">
-  <div class="top"><b>Context Meter</b><span>Refresh</span></div>
-  <div class="row head"><div class="logo"></div><div class="name">AGENT</div><div class="ctx">CONTEXT</div><div class="cmp">COMP.</div></div>
-  <div class="row"><img src="openai.png" alt=""><div class="name">infra-31 <i>· build-box</i></div><div class="ctx">73% (731k)</div><div class="cmp">3</div></div>
-  <div class="row"><img src="openai.png" alt=""><div class="name">web-87</div><div class="ctx">51% (512k)</div><div class="cmp">1</div></div>
-  <div class="row"><img src="claude.png" alt=""><div class="name">api-142</div><div class="ctx">18% (184k)</div><div class="cmp zero">0</div></div>
-  <div class="row"><img src="openai.png" alt=""><div class="name">api-142 <i>· build-box</i></div><div class="ctx">14% (142k)</div><div class="cmp zero">0</div></div>
-  <div class="row"><img src="openai.png" alt=""><div class="name">docs</div><div class="ctx">10% (96k)</div><div class="cmp zero">0</div></div>
-  <div class="row"><img src="claude.png" alt=""><div class="name">mobile-23</div><div class="ctx">6% (61k)</div><div class="cmp">2</div></div>
+<div class="preview">
+  <div class="panel">
+    <div class="top"><b>Context Meter</b><span>Refresh</span></div>
+    <div class="row head"><div class="logo"></div><div class="name">AGENT</div><div class="ctx">CONTEXT</div><div class="cmp">COMP.</div></div>
+    <div class="row"><img src="openai.png" alt=""><div class="name">infra-31 <i>· build-box</i></div><div class="ctx">73% (731k)</div><div class="cmp">3</div></div>
+    <div class="row"><img src="openai.png" alt=""><div class="name">web-87</div><div class="ctx">51% (512k)</div><div class="cmp">1</div></div>
+    <div class="row"><img src="icon.png" alt=""><div class="name">Plan the release notes</div><div class="ctx">49% (512k)</div><div class="cmp zero">0</div></div>
+    <div class="row"><img src="icon.png" alt=""><div class="name">site-55</div><div class="ctx">24% (248k)</div><div class="cmp">1</div></div>
+    <div class="row"><img src="claude.png" alt=""><div class="name">api-142</div><div class="ctx">18% (184k)</div><div class="cmp zero">0</div></div>
+    <div class="row"><img src="openai.png" alt=""><div class="name">api-142 <i>· build-box</i></div><div class="ctx">14% (142k)</div><div class="cmp zero">0</div></div>
+    <div class="row"><img src="openai.png" alt=""><div class="name">docs</div><div class="ctx">10% (96k)</div><div class="cmp zero">0</div></div>
+    <div class="row"><img src="icon.png" alt=""><div class="name">Tidy the test fixtures</div><div class="ctx">9% (96k)</div><div class="cmp">2</div></div>
+    <div class="row"><img src="claude.png" alt=""><div class="name">mobile-23</div><div class="ctx">6% (61k)</div><div class="cmp">2</div></div>
+  </div>
+  <div class="statusbar">
+    <span class="sb-label">Status bar</span>
+    <div class="sb-items">
+      <span class="sb-item warn"><span class="sb-dot"></span>73% infra-31</span>
+      <span class="sb-item"><span class="sb-dot"></span>51% web-87</span>
+      <span class="sb-item"><span class="sb-dot"></span>49% Plan the release notes</span>
+    </div>
+  </div>
 </div>

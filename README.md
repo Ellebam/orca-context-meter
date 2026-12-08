@@ -4,111 +4,116 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Orca 1.4.248 or later](https://img.shields.io/badge/Orca-1.4.248%2B-5b5bd6.svg)](https://onorca.dev)
 
-![Context Meter: every agent session's context share and compactions in Orca's right sidebar](images/cover.png)
+![Context Meter showing live context share, compactions, and status bar indicators across Claude Code, Codex, Hermes, and Antigravity agents](images/cover.png)
 
-An [Orca](https://onorca.dev) plugin that shows how full each coding agent's context is, at a glance.
+An [Orca](https://onorca.dev) plugin that shows live context usage and compaction counts for every open coding agent pane in your sidebar, on this machine and on paired Orcas, in nine languages.
 
-- **One row per agent in Orca's sidebar.** Every live Claude Code, Codex, Hermes and Antigravity (`agy`) agent, idle
-  ones included, on this machine and on every Orca you have paired. Closed and sleeping agents, subagents and review
-  threads stay out. Each row carries its tool's logo and, for Claude Code, Codex and Antigravity, Orca's workspace name
-  up to the first number, so `api-142-rate-limits` reads `api-142`; a Hermes row carries its session title instead.
-- **Fullest first.** Context as a share of the window, with the token count in brackets, `51% (512k)`. On a
-  tie, more compactions come first.
-- **Hermes counts the conversation.** Hermes keeps no per-turn usage figure, so its size is estimated from the
-  text Hermes still sends, its system prompt and active messages with their tool calls (about four characters
-  per token), and shown as `3% (48k)`. The window comes from Hermes' own models.dev cache when it has the model;
-  without it the row shows the token count alone.
-- **Compactions beside it.** An agent that keeps compacting stands out.
-- **Always in view.** The status bar shows the three fullest agents, such as `73% infra-31`, each yellow from
-  70% and red from 90%. Hover any of them for the ranking of all agents, click to show or hide the right
-  sidebar with the full list.
-- **No setup.** Nothing to configure, nothing installed on other machines.
+## What it shows
 
-It only reads. It counts no tokens (Orca's usage view already does) and stores nothing. While the plugin is
-enabled it reads once a minute for the status bar, and only appended log lines after the first read.
+- **One row per open agent pane.** Every live agent pane in Orca's sidebar, working or idle and dispatched worker panes included, appears in the right sidebar panel with its context share, token count in brackets (`51% (512k)`), and compaction count beside it.
+- **Fullest first.** Rows sort by context share descending, then by more compactions on a tie, then by more tokens. Agents with an unknown share stay at the bottom.
+- **Always visible in the status bar.** Orca's status bar shows the three fullest agents, such as `73% infra-31`, turning yellow at 70% and red at 90%. Hover any entry for the full ranking (up to Orca's 256-character tooltip limit) and click to toggle the right sidebar.
+- **Read-only and zero setup.** While enabled, the plugin refreshes once a minute and reads only appended log bytes after the first pass. It stores nothing, keeps message text inside the parser, and leaves cumulative token totals to Orca's usage view.
 
-## Get started
+## Supported agents
+
+Context Meter tracks every live pane of **Claude Code**, **Codex**, **Hermes**, and **Antigravity (`agy`)**, including dispatched worker panes. Closed panes, archived worktrees, review threads, and non-interactive Hermes runs (cron, chat adapter, one-shot, delegated, branched, or reset sessions) stay out. Orca shows subagents inside their parent row rather than as separate rows.
+
+Claude Code, Codex, and Antigravity rows use Orca's workspace name up to the first number, so `api-142-rate-limits` reads `api-142`. Hermes rows keep their session title whole. Claude Code and Codex carry their own logos, while Hermes and Antigravity use the plugin's gauge icon.
+
+## Languages
+
+Change the **Panel language** setting (`language`) under Settings → Plugins → Context Meter to switch the panel, warnings, status bar, tooltip, and number formatting between nine languages:
+
+| Code | Language | Notes |
+|---|---|---|
+| `en` | English | Default and fallback for unset or unknown values |
+| `de` | German | Locale number formatting (for example `23 %`) |
+| `it` | Italian | |
+| `fr` | French | |
+| `es` | Spanish | |
+| `pt` | Portuguese (Brazil) | Matches Orca's Brazilian Portuguese |
+| `nl` | Dutch | |
+| `zh` | Chinese (Simplified) | |
+| `ar` | Arabic | Mirrored panel layout with Latin digits |
+
+Plugin manifest labels (plugin name, command title, settings, and catalog description) and agent tool names stay in English.
+
+## Install
 
 Requires Orca 1.4.248 or later.
 
-1. **Install.** Search for **Context Meter** in Orca's community plugins, or run
+Search for **Context Meter** in Orca's community plugins, or install from a terminal:
 
-   ```sh
-   orca plugin install Ellebam/orca-context-meter
-   ```
+```sh
+orca plugin install Ellebam/orca-context-meter
+```
 
-   Or in Orca, go to Settings → Plugins → **Add plugin** → **From a Git URL…**, paste
-
-   ```text
-   https://github.com/Ellebam/orca-context-meter
-   ```
-
-   and press **Continue**. Orca takes the latest version tag. Press **Install**, then enable it and approve its
-   access (see [Permissions](#permissions)).
-2. **Look at the status bar**, or open the panel in the right sidebar for the full list. Both refresh every
-   minute.
+You can also install directly inside Orca under Settings → Plugins → **Add plugin** → **From a Git URL…** using `https://github.com/Ellebam/orca-context-meter`, then press **Continue** and **Install**. Orca installs the latest release tag. Enable the plugin and approve its access (see [Permissions](#permissions)), then check the status bar or open the Context Meter panel in the right sidebar.
 
 ### Paired machines
 
-Agents of every Orca you have paired with this one show in the same list, named by the pairing, from
-Orca itself. Their figures come over SSH: the plugin runs `ssh <pairing name>` with your own SSH configuration
-and sends its reader on standard input, so nothing is installed there. That works when:
+Agents from every Orca paired with this machine appear in the same list, tagged with the pairing name from Orca itself. Context Meter fetches their figures by running `ssh <pairing name>` with your own SSH configuration and piping `src/reader.mjs` into Node on standard input, so nothing needs to be installed on remote hosts. Remote figures load when:
 
-- your SSH configuration has a `Host` entry with the pairing's name,
+- your SSH configuration has a `Host` entry matching the pairing's name,
 - that host's key is already in your known hosts,
-- login needs no prompt. The plugin's worker does not see your SSH agent, so name an `IdentityFile` without a
-  passphrase, or the `IdentityAgent` of your key manager, in that `Host` entry,
-- the machine has Node.js 20 or later.
+- login needs no interactive prompt, using a passphrase-free `IdentityFile` or an `IdentityAgent` in that `Host` entry because the plugin worker does not see your SSH agent,
+- the remote machine has Node.js 20 or later.
 
-Otherwise its agents still show, with `–` for their figures and the reason above the list. Hermes agents also need
-`sqlite3` on the machine that runs them. Without it, their rows show `–` for their figures, and no reason is given.
+If SSH cannot connect, paired agents still appear in the list with `–` for their figures and the reason shown above the table.
 
-## Where the figures come from
+## How sizes are measured
 
-The plugin asks Orca for its sidebar (`orca worktree ps`, `orca-ide` on Linux, and `--environment` for each
-pairing) and reads, for each agent, the newest main session log of that tool in that worktree, or for Hermes the
-newest interactive session in that worktree from its session store. If Orca cannot answer, the panel says so and
-shows the last 24 hours instead. From the logs and the store it keeps only numbers, names and times. Message text
-never leaves the parser.
+The plugin asks Orca for its live sidebar (`orca worktree ps`, `orca-ide` on Linux, and `--environment` for each pairing) and reads each agent's newest main session in that worktree. If Orca cannot list its agents, that host shows as unavailable (`Orca did not list its agents`) with no rows. Only numbers, names, and timestamps leave the parser.
 
-| Client | Logs | Context | Compactions |
+| Agent | Source | Context and window | Compactions |
 |---|---|---|---|
-| Claude Code | `~/.claude/projects/*/*.jsonl` | input, cache read and cache creation tokens of the latest main-chain request. After a compaction, its `postTokens` until the next request. The logs do not record the window, so it follows Orca's own rule: a `[1m]` or bare first-party `claude-` model runs 1M, a gateway model 200k, and a context past 200k is 1M | `compact_boundary` records, with their trigger |
-| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `total_tokens` of the latest `token_count` event against `model_context_window` | `compacted` records |
-| Hermes | `~/.hermes/state.db`, read with `sqlite3 -readonly` | an estimate from the system prompt and active messages with their tool calls, about four characters per token, against the window in `~/.hermes/models_dev_cache.json`. After a rotating compaction, the newest segment counts. Cron, chat adapter, one-shot and subagent sessions never count | compression summary messages |
-| Antigravity | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`, the conversation that agy's `cache/last_conversations.json` names for the worktree | input and cache read tokens of the latest request. Requests of plan-mode helper (`-worker-`) models do not count. The logs do not record the window. agy reports 1,048,576 (1M) for its Gemini models, so those run 1M, and other models show tokens only | `CHECKPOINT` records |
+| Claude Code | `~/.claude/projects/*/*.jsonl` | Input, cache read, and cache creation tokens of the latest main-chain request (after a compaction, `postTokens` until the next request). Follows Orca's window rule: `[1m]` or bare first-party `claude-` models use 1M, gateway models use 200k, and a peak past 200k uses 1M. | `compact_boundary` records, with auto or manual trigger |
+| Codex | `~/.codex/sessions/**/rollout-*.jsonl` | `total_tokens` of the latest `token_count` event against `model_context_window`. | `compacted` records |
+| Hermes | `~/.hermes/state.db` (`sqlite3 -readonly`) | Estimated from the system prompt and active messages with their tool calls (about four characters per token) against `~/.hermes/models_dev_cache.json`. After a rotating compaction, the newest segment counts. | Compression summary messages |
+| Antigravity (`agy`) | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript_full.jsonl` (or `transcript.jsonl`), matched via `cache/last_conversations.json` | `input_tokens` plus `cache_read_tokens` of the latest model request, skipping plan-mode `-worker-` models. Uses 1,048,576 (1M) for Gemini models seen in `agy` transcripts. Other models show tokens only. | `CHECKPOINT` records |
 
-Subagent records never count toward their parent, and each Codex subagent log gets its own row. A value the log
-does not state stays unknown, never zero. Antigravity rows come only from Orca's sidebar, so the 24-hour view and
-`--since` show Claude Code and Codex.
+Subagent records never count toward their parent. In `--since` mode, each Codex subagent log gets its own row.
 
-## From a terminal
+### From a terminal
 
-The same reader runs without Orca, for scripts and agents:
+The same standalone reader runs without Orca for scripts and agents:
 
 ```sh
-node src/reader.mjs --json --live                    # the agents in this machine's Orca sidebar
-node src/reader.mjs --json --since 604800            # every session of the last 7 days
-node src/reader.mjs --json --live --host build-box   # another machine, over your SSH configuration
+node src/reader.mjs --json --live                    # agents in this machine's Orca sidebar
+node src/reader.mjs --json --since 604800            # sessions from the last 7 days
+node src/reader.mjs --json --live --host build-box   # another machine via your SSH config
 ```
 
-It prints one JSON document with `"schema": 1`, a `sessions` list and, for a remote host, `available` with a
-`reason` when it could not answer.
+It prints one JSON document with `"schema": 1`, a `sessions` array, and for remote hosts `available` with a `reason` when it could not answer.
+
+## Limits
+
+- Unknown values stay `–` (or show the token count alone when a model's window is unknown) rather than zero or a guessed percentage.
+- Hermes figures are character-based estimates rather than provider-reported token counts, and reading them requires `sqlite3` on the machine running Hermes. Without `sqlite3`, Hermes rows appear with `–` and no reason banner.
+- Antigravity rows come only from Orca's live sidebar, so `--since` covers Claude Code, Codex, and Hermes. A pane that starts a new conversation shows its previous one until `agy` updates `last_conversations.json`.
+- Arabic uses a mirrored panel layout and Unicode isolates because Orca's panel components lack a right-to-left setting and Orca strips direction marks from status bar text. Long warnings that wrap to a second line align left, and the status bar renders Arabic as a single left-to-right line.
+- Local scans and SSH calls enforce a 20-second deadline so a slow disk or host cannot stall the panel. Live agents not yet read keep their rows with `–` alongside an incomplete-scan notice.
 
 ## Permissions
 
-- **Runs its own code in a separate Node.js process** with your user account's access, to read the agent logs,
-  ask Orca's command line for its sidebar, run `ssh`, and run `sqlite3` read-only on Hermes' session store. It
-  asks for nothing else.
+- **Trusted worker process.** Context Meter runs in a separate Node.js process with your user account's access so it can read agent logs, query Orca's CLI, run `ssh` for paired hosts, and open Hermes' SQLite store with `sqlite3 -readonly`.
+- **Own plugin settings (`settings:own`).** Context Meter reads and updates its own `language` setting in Orca. It requests no other capabilities.
 
-## Develop
+## Contributing
+
+`src/reader.mjs` has zero runtime dependencies so the same file runs in the plugin worker, from a terminal, and over SSH. Keep it dependency-free and verify changes with Orca's plugin CLI:
 
 ```sh
 orca plugin validate .
-orca plugin test .            # the reader on the sample logs in test-data/, and the panel; Hermes tests need sqlite3
-orca plugin check .           # renders the panel from the invented sessions in src/panel.check.ts
+orca plugin test .            # tests the reader on test-data/, i18n, and the panel (Hermes tests need sqlite3)
+orca plugin check .           # renders the panel from the sample sessions in src/panel.check.ts
 orca plugin dev watch .       # loads this folder into Orca and reloads on save
 ```
+
+## Credits
+
+Thanks to Yunior González Santana ([YuniorGlez](https://github.com/YuniorGlez)) for contributing Hermes session-store support in [PR #3](https://github.com/Ellebam/orca-context-meter/pull/3), and for proposing multilingual support in [issue #1](https://github.com/Ellebam/orca-context-meter/issues/1) based on his [fork](https://github.com/YuniorGlez/orca-context-meter).
 
 ## License
 
