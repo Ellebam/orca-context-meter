@@ -172,6 +172,9 @@ const titled = (aiTitle: string) => ({ type: 'ai-title', aiTitle })
 const answered = (tokens: number, text = 'done') =>
   ({ type: 'assistant', message: { model: 'claude-model', content: [{ type: 'text', text }], usage: { input_tokens: tokens } } })
 
+const calling = (tokens: number) =>
+  ({ type: 'assistant', message: { model: 'claude-model', content: [{ type: 'tool_use', name: 'Bash', input: {} }], usage: { input_tokens: tokens } } })
+
 test('Claude panes of two workspaces in one folder each keep their name and their own session, whatever else ran there', async () => {
   const { roots, writtenAt } = claudeFolder({
     alpha: [typed('Plan the\n\ngarden'), titled('Garden plan'), answered(100)],
@@ -215,6 +218,11 @@ test('a Claude pane finds its log by its last prompt, else its last reply, then 
     named: [typed('retry'), titled('Green'), answered(13)],
     twinA: [typed('again'), titled('Twin'), answered(9)],
     twinB: [typed('again'), titled('Twin'), answered(10)],
+    allowed: [typed('go on'), titled('Rose'), calling(17)],
+    allowedTwin: [typed('build'), titled('Oak'), calling(18)],
+    ended: [typed('go on'), titled('Rose'), answered(19)],
+    newer: [typed('go on'), titled('Lily'), answered(20)],
+    newerTwin: [typed('build'), titled('Oak'), answered(21)],
     subagent: [typed('mine'), { ...typed('helper task'), isSidechain: true }, answered(11)]
   })
   const figure = async (seen: object) =>
@@ -236,6 +244,10 @@ test('a Claude pane finds its log by its last prompt, else its last reply, then 
   assert.deepEqual(await figure({ prompt: 'retry' }), [null], 'equal prompts and no title to decide')
   assert.deepEqual(await figure({ prompt: 'again', title: 'Twin', since: writtenAt('twinB') }), [10], 'the same prompt and title in a session closed just before')
   assert.deepEqual(await figure({ prompt: 'continue', title: 'Red', since: writtenAt('red') + 3000 }), [7], 'an approved tool still runs, so the log is a little older, and a newer session has the same prompt')
+  // Older Claude Code versions write nothing when the user allows a tool, however long that took.
+  const allowedAt = writtenAt('newer') - 10000
+  assert.deepEqual(await figure({ prompt: 'go on', title: 'Rose', since: allowedAt }), [17], 'an allowed tool still runs, and a newer session has the same prompt')
+  assert.deepEqual(await figure({ prompt: 'build', title: 'Oak', since: writtenAt('newerTwin') - 10000 }), [null], 'the same, with equal titles')
   assert.deepEqual(await figure({ prompt: '', title: 'Red' }), [null], 'a title alone')
   assert.deepEqual(await figure({ prompt: 'stop', since: writtenAt('worker') }), [null], 'a log older than the last change of the pane')
   assert.deepEqual(await figure({}), [null], 'a pane that Orca knows nothing about yet')

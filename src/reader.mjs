@@ -37,8 +37,10 @@ const CLAUDE_HINTS = ['"usage"', 'compact_boundary', '"human"', '"queue-operatio
 const CLUE_CHARS = 160
 // Holds Orca's task ID and the tags of a slash command. A longer message is not searched further.
 const CLUE_SCAN_CHARS = 5000
-// A log can be a little older than its pane's state, such as while a tool runs that the user just allowed.
+// A pane writes to its log within moments of each state change. Only while a tool runs that the user allowed can the log
+// stay as old as the question, because older Claude Code versions do not log the answer.
 const CLAUDE_SLACK_MS = 5000
+const CLAUDE_ALLOW_MS = 86400000
 const CODEX_HINTS = ['"token_count"', '"compacted"', '"session_meta"', '"turn_context"']
 // Rough characters per token for the estimated size of a conversation; the source says `estimate`.
 const HERMES_CHARS_PER_TOKEN = 4
@@ -114,7 +116,11 @@ function keepClues(session, record) {
   claudeClues.set(session, known)
   if (record.type === 'custom-title') known.userTitle = record.customTitle
   else if (record.type === 'ai-title') known.madeTitle = record.aiTitle
-  else if (record.type === 'assistant') known.reply = clue(record.message?.content) || known.reply
+  else if (record.type === 'assistant') {
+    const content = record.message?.content
+    known.reply = clue(content) || known.reply
+    known.calling = Array.isArray(content) && content.some((block) => block?.type === 'tool_use')
+  }
   // Orca lists a prompt sent during a turn at once, while it still waits in Claude's queue.
   else if (record.type === 'queue-operation') known.waiting = clue(record.content) || known.waiting
   // Claude then takes it up as an attachment or, after the turn, as a user record like any other prompt.
@@ -668,11 +674,12 @@ async function claudeLog(path, seen = {}, root, deadline) {
   const names = await readdir(dir).catch(() => [])
   const logs = []
   for (const log of await newestFirst(names.filter((n) => n.endsWith('.jsonl')).map((n) => join(dir, n)))) {
-    // A pane writes to its log whenever its state changes, so an older log belongs to a closed session.
-    if (log.info.mtimeMs < seen.since - CLAUDE_SLACK_MS) break
+    if (log.info.mtimeMs < seen.since - CLAUDE_ALLOW_MS) break
     const result = await readFileFrom('claude', log.path, log.info, deadline).catch(() => null)
     if (result && !result.complete) return null
-    if (result) logs.push({ ...log, ...claudeClues.get(result.entry.session) })
+    const clues = result && claudeClues.get(result.entry.session)
+    // An older log that does not end in a tool call belongs to a closed session.
+    if (clues && (clues.calling || !(log.info.mtimeMs < seen.since - CLAUDE_SLACK_MS))) logs.push({ ...log, ...clues })
   }
   const [prompt, reply] = [clue(seen.prompt), clue(seen.reply)]
   const prompted = logs.filter((log) => prompt && [log.prompt, log.waiting].includes(prompt))
