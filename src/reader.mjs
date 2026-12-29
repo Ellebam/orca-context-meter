@@ -31,8 +31,12 @@ const SSH_OPTIONS = [
 const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const CLAUDE_LONG = 1000000
 const CLAUDE_SHORT = 200000
-// Only lines that can carry a figure are parsed; message text is never kept.
-const CLAUDE_HINTS = ['"usage"', 'compact_boundary']
+// Only lines that can carry a figure or tell a session apart are parsed; message text never leaves this file.
+const CLAUDE_HINTS = ['"usage"', 'compact_boundary', '"human"', '"queue-operation"', '"ai-title"', '"custom-title"']
+// Below the 200 characters after which Orca cuts a prompt, so both sides compare the same start.
+const CLUE_CHARS = 160
+// A log can be a little older than its pane's state, such as when a permission request comes late.
+const CLAUDE_SLACK_MS = 60000
 const CODEX_HINTS = ['"token_count"', '"compacted"', '"session_meta"', '"turn_context"']
 // Rough characters per token for the estimated size of a conversation; the source says `estimate`.
 const HERMES_CHARS_PER_TOKEN = 4
@@ -87,8 +91,39 @@ function where(session, cwd, branch) {
   if (typeof branch === 'string' && branch) session.branch = branch
 }
 
+/** The start of a text on one line, the way Orca lists it. */
+function clue(content) {
+  let text = Array.isArray(content) ? content.map((block) => (block?.type === 'text' ? block.text : '')).join('\n') : content
+  if (typeof text !== 'string') return ''
+  // Orca shortens the brief of a dispatched worker but keeps its task ID.
+  const task = /You are working inside Orca, a multi-agent IDE\.[^]*?Your task ID is:\s*(\S+)/.exec(text)
+  if (task) return task[1]
+  const command = /^\s*<command-(?:message|name)>[^]*?<command-args>/.test(text)
+  if (command) text = ['name', 'args'].map((tag) => text.split(`<command-${tag}>`)[1]?.split('</command-')[0]).join(' ')
+  return text.trim().replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, CLUE_CHARS).trim()
+}
+
+// The last prompt, last reply and titles of each Claude session. Kept beside the session, so they never reach an answer.
+const claudeClues = new WeakMap()
+
+function keepClues(session, record) {
+  const known = claudeClues.get(session) ?? {}
+  claudeClues.set(session, known)
+  if (record.type === 'custom-title') known.userTitle = record.customTitle
+  else if (record.type === 'ai-title') known.madeTitle = record.aiTitle
+  else if (record.type === 'assistant') known.reply = clue(record.message?.content) || known.reply
+  // Orca lists a prompt sent during a turn at once, while it still waits in Claude's queue.
+  else if (record.type === 'queue-operation') known.waiting = clue(record.content) || known.waiting
+  // Claude then takes it up as an attachment or, after the turn, as a user record like any other prompt.
+  else if ((record.origin ?? record.attachment?.origin)?.kind === 'human') {
+    known.prompt = clue(record.attachment?.prompt ?? record.message?.content)
+    known.waiting = null
+  }
+}
+
 function claudeRecord(session, record) {
   if (record.isSidechain) return
+  keepClues(session, record)
   if (record.type === 'system' && record.subtype === 'compact_boundary') {
     const meta = record.compactMetadata ?? {}
     session.compactions.count += 1
@@ -309,7 +344,8 @@ async function orca(args) {
 }
 
 /**
- * The agents of Orca's sidebar: each live pane of a supported client, with its workspace's name. Orca lists subagents
+ * The agents of Orca's sidebar: each live pane of a supported client, with its workspace's name and what Orca last saw
+ * in it, which finds a Claude pane's log and stays inside this file. Orca lists subagents
  * inside their parent's row, and `parentPaneKey` only names the coordinator that dispatched a pane, so it filters nothing.
  * Null without a worktree list, because then Orca listed nothing.
  */
@@ -322,7 +358,8 @@ export function agentsFrom(result) {
       .map((agent) => ({
         client: agent.agentType,
         path: w.path,
-        name: typeof w.displayName === 'string' && w.displayName ? w.displayName : basename(w.path)
+        name: typeof w.displayName === 'string' && w.displayName ? w.displayName : basename(w.path),
+        seen: { prompt: agent.prompt, reply: agent.lastAssistantMessage, title: agent.conversationName, since: agent.stateStartedAt }
       })))
 }
 
@@ -617,25 +654,54 @@ async function agyLogs(root) {
   return logs.sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)
 }
 
-/** For each live agent, the newest main session log of its client in its worktree, or none yet. */
-async function liveFiles(agents, roots) {
+/**
+ * The log of a Claude pane: the one in its folder that holds the last prompt Orca saw there, else the last reply. Its
+ * time and then its title only decide between several, because a tab can be renamed and a name used again. Null when that
+ * leaves none or more than one, so a pane never shows another session's figures.
+ */
+async function claudeLog(path, seen = {}, root, deadline) {
+  // Claude Code keeps one folder per launch folder, named with every other character as `-`.
+  const dir = join(root, path.replace(/[^a-zA-Z0-9]/g, '-'))
+  const names = await readdir(dir).catch(() => [])
+  const logs = []
+  for (const log of await newestFirst(names.filter((n) => n.endsWith('.jsonl')).map((n) => join(dir, n)))) {
+    // A pane writes to its log whenever its state changes, so an older log belongs to a closed session.
+    if (log.info.mtimeMs < seen.since - CLAUDE_SLACK_MS) break
+    const result = await readFileFrom('claude', log.path, log.info, deadline).catch(() => null)
+    if (result && !result.complete) return null
+    if (result) logs.push({ ...log, ...claudeClues.get(result.entry.session) })
+  }
+  const [prompt, reply] = [clue(seen.prompt), clue(seen.reply)]
+  const prompted = logs.filter((log) => prompt && [log.prompt, log.waiting].includes(prompt))
+  let found = prompted.length ? prompted : logs.filter((log) => reply && log.reply === reply)
+  if (found.length > 1) found = found.filter((log) => !(log.info.mtimeMs < seen.since))
+  if (found.length > 1) found = found.filter((log) => seen.title && (log.userTitle ?? log.madeTitle) === seen.title)
+  return found.length === 1 ? found[0] : null
+}
+
+/** For each live agent, the log of its session, or none yet: a Claude pane's own, else the client's newest in the worktree. */
+async function liveFiles(agents, roots, deadline) {
   const wanted = new Map()
-  for (const { client, path, name } of agents) {
+  const picked = []
+  for (const { client, path, name, seen } of agents) {
+    if (client === 'claude') {
+      const log = await claudeLog(path, seen, roots.claude, deadline)
+      picked.push({ client, worktree: path, name, log: log?.path ?? null, info: log?.info ?? null })
+      continue
+    }
     const key = `${client}\n${path}`
     wanted.set(key, { client, path, name, count: (wanted.get(key)?.count ?? 0) + 1 })
   }
-  const picked = []
+  // Two panes on one log means that one of them has not written yet, and nothing says which.
+  for (const pick of picked.filter(({ log }) => log && picked.filter((other) => other.log === log).length > 1)) {
+    Object.assign(pick, { log: null, info: null })
+  }
   const wants = (client) => [...wanted.values()].some((w) => w.client === client)
   const codexLogs = wants('codex') ? await newestFirst(await codexFiles(roots.codex)) : []
   const agyIndex = wants('antigravity') && roots.antigravity ? await agyLogs(roots.antigravity) : []
   for (const { client, path, name, count } of wanted.values()) {
     const logs = []
-    if (client === 'claude') {
-      // Claude Code keeps one folder per launch folder, named with every other character as `-`.
-      const dir = join(roots.claude, path.replace(/[^a-zA-Z0-9]/g, '-'))
-      const names = await readdir(dir).catch(() => [])
-      logs.push(...(await newestFirst(names.filter((n) => n.endsWith('.jsonl')).map((n) => join(dir, n)))).slice(0, count))
-    } else if (client === 'antigravity') {
+    if (client === 'antigravity') {
       // A conversation started in the worktree itself wins. Orca nests worktrees inside their checkout, so a
       // conversation from below it counts only without one, and then belongs to the deepest live worktree around it.
       const exact = agyIndex.filter((log) => log.workspace === path)
@@ -663,7 +729,9 @@ export async function readLive({ roots = defaultRoots(), agents } = {}) {
   const live = agents === undefined ? await liveAgents() : agents
   if (!live) return { ...unavailable('local', 'Orca did not list its agents'), live: false }
   const deadline = Date.now() + SCAN_DEADLINE_MS
-  const answer = await readLogs(await liveFiles(live.filter((agent) => Boolean(CLIENTS[agent.client])), roots), deadline)
+  const answer = await readLogs(await liveFiles(live.filter((agent) => Boolean(CLIENTS[agent.client])), roots, deadline), deadline)
+  // A folder that was not read in full leaves its panes without a log.
+  answer.complete &&= Date.now() <= deadline
   const hermes = await hermesRows(live, roots.hermes, { deadline })
   answer.complete &&= hermes.complete
   answer.sessions.push(...hermes.sessions)

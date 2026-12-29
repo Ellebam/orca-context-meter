@@ -109,7 +109,7 @@ test("Orca's sidebar gives one agent per live pane of a supported client, dispat
       { path: '/w/site', displayName: 'site-5', agents: [pane('antigravity'), pane('antigravity', { parentPaneKey: 'p2' })] }
     ]
   }
-  assert.deepEqual(agentsFrom(result), [
+  assert.deepEqual(agentsFrom(result)?.map(({ client, path, name }) => ({ client, path, name })), [
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
     { client: 'codex', path: '/w/api-12-fix', name: 'api-12-fix' },
     { client: 'claude', path: '/w/main', name: 'main-dispatcher' },
@@ -134,7 +134,7 @@ test('live mode shows each sidebar agent once, from its main session, never a su
   utimesSync(join(roots.claude, '-work-sample-task', 'claude-sample.jsonl'), weeksAgo, weeksAgo)
   const agents = [
     { client: 'codex', path: '/work/sample-codex', name: 'sample-codex' },
-    { client: 'claude', path: '/work/sample-task', name: 'Sample task' },
+    { client: 'claude', path: '/work/sample-task', name: 'Sample task', seen: { reply: NEVER } },
     { client: 'codex', path: '/work/no-logs-yet', name: 'no-logs-yet' },
     { client: 'gemini', path: '/work/sample-codex', name: 'unsupported' }
   ]
@@ -150,6 +150,104 @@ test('live mode shows each sidebar agent once, from its main session, never a su
   // Without Orca's sidebar no log can prove an open pane, so recent sessions never stand in for live agents.
   const silent = await readLive({ roots, agents: null })
   assert.deepEqual([silent.available, silent.live, silent.reason, silent.sessions], [false, false, 'Orca did not list its agents', []])
+})
+
+/** One Claude folder with a log per entry, oldest first and a minute apart, each given as its records. */
+function claudeFolder(logs: Record<string, object[]>) {
+  const claude = mkdtempSync(join(tmpdir(), 'context-meter-claude-'))
+  mkdirSync(join(claude, '-work-shared'))
+  const start = Date.now() - 3600000
+  Object.entries(logs).forEach(([id, records], i) => {
+    const file = join(claude, '-work-shared', `${id}.jsonl`)
+    writeFileSync(file, records.map((record) => `${JSON.stringify(record)}\n`).join(''))
+    utimesSync(file, new Date(start + i * 60000), new Date(start + i * 60000))
+  })
+  return { roots: { ...samples(), claude }, writtenAt: (id: string) => start + Object.keys(logs).indexOf(id) * 60000 }
+}
+const human = { origin: { kind: 'human' } }
+const typed = (content: unknown) => ({ type: 'user', ...human, message: { content } })
+const queued = (prompt: string) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt, ...human } })
+const waiting = (content: string) => ({ type: 'queue-operation', operation: 'enqueue', content })
+const titled = (aiTitle: string) => ({ type: 'ai-title', aiTitle })
+const answered = (tokens: number, text = 'done') =>
+  ({ type: 'assistant', message: { model: 'claude-model', content: [{ type: 'text', text }], usage: { input_tokens: tokens } } })
+
+test('Claude panes of two workspaces in one folder each keep their name and their own session, whatever else ran there', async () => {
+  const { roots, writtenAt } = claudeFolder({
+    alpha: [typed('Plan the\n\ngarden'), titled('Garden plan'), answered(100)],
+    beta: [typed('Paint the fence'), answered(200)],
+    closed: [typed('Count the birds'), answered(900000)]
+  })
+  const pane = (prompt: string, id: string) => ({ agentType: 'claude', hasLivePty: true, prompt, stateStartedAt: writtenAt(id) })
+  const shared = { path: '/work/shared' }
+  const agents = agentsFrom({
+    worktrees: [
+      { ...shared, displayName: 'alpha', agents: [pane('Plan the garden', 'alpha')] },
+      { ...shared, displayName: 'beta', agents: [pane('Paint the fence', 'beta')] }
+    ]
+  })
+  const answer = await readLive({ roots, agents })
+  assert.deepEqual(answer.sessions.map((s) => [s.name, s.sessionId, s.context.current]), [['alpha', 'alpha', 100], ['beta', 'beta', 200]])
+  assert.ok(!/garden|fence|birds/i.test(JSON.stringify(answer)), 'prompt or title text reached the output')
+  assert.ok(!/garden|fence|birds/i.test(JSON.stringify(await readSessions({ roots }))), 'prompt or title text reached the 24-hour output')
+  // A new pane whose prompt is not in its log yet matches the other pane's log, so neither shows a figure.
+  const twice = await readLive({ roots, agents: [agents?.[0], { ...agents?.[0], name: 'gamma' }] })
+  assert.deepEqual(twice.sessions.map((s) => [s.name, s.context.current]), [['alpha', null], ['gamma', null]], 'one log never serves two panes')
+  const alone = await readLive({ roots, agents: agents?.slice(0, 1) })
+  assert.deepEqual(alone.sessions.map((s) => [s.name, s.context.current]), [['alpha', 100]], 'a newer log in the folder is not the pane')
+})
+
+test('a Claude pane finds its log by its last prompt, else its last reply, then the title, and shows no figure when that is not one log', async () => {
+  const brief = (id: string) => `You are working inside Orca, a multi-agent IDE.\n\nMany lines.\n\nYour task ID is: ${id}\n\n=== TASK ===\nBuild it`
+  const { roots, writtenAt } = claudeFolder({
+    old: [typed('stop'), answered(1)],
+    queued: [typed('start'), queued('and the shed'), answered(2)],
+    waiting: [typed('start slowly'), waiting('and the gate'), { type: 'queue-operation', operation: 'dequeue' }, answered(14)],
+    asked: [typed('start slowly'), waiting('and the well'), typed('and the well'), typed('then rest'), answered(15)],
+    command: [typed('start'), typed('<command-message>greet</command-message>\n<command-name>/greet</command-name>\n<command-args>my friend</command-args>'), answered(3)],
+    worker: [typed(brief('task_b')), answered(4)],
+    long: [typed(`${'word '.repeat(100)}end`), answered(5)],
+    replied: [typed('first'), answered(6, 'The roof\n\nis dry')],
+    red: [typed('continue'), titled('Red'), answered(7)],
+    blue: [typed([{ type: 'text', text: 'continue' }]), titled('Blue'), { type: 'custom-title', customTitle: 'Navy' }, titled('Blue'), answered(8)],
+    unnamed: [typed('retry'), answered(12)],
+    named: [typed('retry'), titled('Green'), answered(13)],
+    twinA: [typed('again'), titled('Twin'), answered(9)],
+    twinB: [typed('again'), titled('Twin'), answered(10)],
+    subagent: [typed('mine'), { ...typed('helper task'), isSidechain: true }, answered(11)]
+  })
+  const figure = async (seen: object) =>
+    (await readLive({ roots, agents: [{ client: 'claude', path: '/work/shared', name: 'pane', seen }] })).sessions.map((s) => s.context.current)
+  assert.deepEqual(await figure({ prompt: 'and the shed' }), [2], 'a prompt sent during a turn')
+  assert.deepEqual(await figure({ prompt: 'and the gate' }), [14], 'a prompt still waiting for the turn to end')
+  assert.deepEqual(await figure({ prompt: 'start slowly' }), [14], 'the prompt of the running turn while another waits')
+  assert.deepEqual(await figure({ prompt: 'and the well' }), [null], 'a prompt that is no longer the last')
+  assert.deepEqual(await figure({ prompt: '/greet my friend' }), [3], 'a slash command')
+  assert.deepEqual(await figure({ prompt: 'You are working inside Orca, a multi-agent IDE. Your task ID is: task_b === TASK === Build it' }), [4], 'a dispatched worker')
+  assert.deepEqual(await figure({ prompt: 'word '.repeat(40) }), [5], "Orca's cut at 200 characters")
+  assert.deepEqual(await figure({ prompt: '', reply: 'The roof\n\nis dry' }), [6], 'no prompt known')
+  assert.deepEqual(await figure({ prompt: 'continue', title: 'Red' }), [7], 'the title decides between equal prompts')
+  assert.deepEqual(await figure({ prompt: 'continue', title: 'Navy' }), [8], "a user's title wins over a generated one")
+  assert.deepEqual(await figure({ prompt: 'helper task' }), [null], 'a subagent prompt')
+  assert.deepEqual(await figure({ prompt: 'continue', title: 'Renamed tab' }), [null], 'equal prompts and an unknown title')
+  assert.deepEqual(await figure({ prompt: 'again', title: 'Twin' }), [null], 'equal prompts and equal titles')
+  assert.deepEqual(await figure({ prompt: 'retry' }), [null], 'equal prompts and no title to decide')
+  assert.deepEqual(await figure({ prompt: 'again', title: 'Twin', since: writtenAt('twinB') }), [10], 'the same prompt and title in a session closed just before')
+  assert.deepEqual(await figure({ prompt: '', title: 'Red' }), [null], 'a title alone')
+  assert.deepEqual(await figure({ prompt: 'stop', since: writtenAt('worker') }), [null], 'a log older than the last change of the pane')
+  assert.deepEqual(await figure({}), [null], 'a pane that Orca knows nothing about yet')
+  // From the third clock read on, the scan deadline has passed, so the folder is not known in full.
+  const now = Date.now
+  let reads = 0
+  Date.now = () => now() + (reads++ > 1 ? 1e9 : 0)
+  try {
+    const { roots: unread } = claudeFolder({ one: [typed('stop'), answered(1)], two: [typed('stop'), answered(2)] })
+    reads = 0
+    const late = await readLive({ roots: unread, agents: [{ client: 'claude', path: '/work/shared', name: 'pane', seen: { prompt: 'stop' } }] })
+    assert.deepEqual([late.complete, late.sessions.map((s) => [s.name, s.context.current])], [false, [['pane', null]]])
+  } finally {
+    Date.now = now
+  }
 })
 
 test('a Hermes pane takes the newest session in its worktree that no other pane took, a nested worktree first', () => {

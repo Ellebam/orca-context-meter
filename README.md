@@ -64,7 +64,7 @@ If SSH cannot connect, paired agents still appear in the list with `–` for the
 
 ## How sizes are measured
 
-The plugin asks Orca for its live sidebar (`orca worktree ps`, `orca-ide` on Linux, and `--environment` for each pairing) and reads each agent's newest main session in that worktree. If Orca cannot list its agents, that host shows as unavailable (`Orca did not list its agents`) with no rows. Only numbers, names, and timestamps leave the parser.
+The plugin asks Orca for its live sidebar (`orca worktree ps`, `orca-ide` on Linux, and `--environment` for each pairing) and reads each agent's newest main session in that worktree. A Claude Code pane instead gets the session that holds the last prompt or reply Orca saw in it, so panes and workspaces that share a folder keep their own figures. If Orca cannot list its agents, that host shows as unavailable (`Orca did not list its agents`) with no rows. Only numbers, names, and timestamps leave the parser.
 
 | Agent | Source | Context and window | Compactions |
 |---|---|---|---|
@@ -90,6 +90,8 @@ It prints one JSON document with `"schema": 1`, a `sessions` array, and for remo
 ## Limits
 
 - Unknown values stay `–` (or show the token count alone when a model's window is unknown) rather than zero or a guessed percentage.
+- A Claude Code pane shows `–` until its first prompt, after `/clear` or `--resume` until the next one, and while two sessions in its folder have the same last prompt and title.
+- Codex and Antigravity panes that share a folder all show the name of one of their workspaces, and their figures are not matched to a pane.
 - Hermes figures are character-based estimates rather than provider-reported token counts, and reading them requires `sqlite3` on the machine running Hermes. Without `sqlite3`, Hermes rows appear with `–` and no reason banner.
 - Antigravity rows come only from Orca's live sidebar, so `--since` covers Claude Code, Codex, and Hermes. A pane that starts a new conversation shows its previous one until `agy` updates `last_conversations.json`.
 - Arabic uses a mirrored panel layout and Unicode isolates because Orca's panel components lack a right-to-left setting and Orca strips direction marks from status bar text. Long warnings that wrap to a second line align left, and the status bar renders Arabic as a single left-to-right line.
