@@ -1,7 +1,7 @@
 // Answers the panel and keeps the status bar current from src/reader.mjs: this machine's sidebar agents,
 // then each paired Orca's.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { liveAgents, pairedHosts, readLive, readRemote, unmeasured } from './reader.mjs'
+import { liveAgents, orca as orcaCli, pairedHosts, readLive, readRemote, unmeasured } from './reader.mjs'
 import { count, LANGUAGE_SETTING, languageOf, percent, t, type Language } from './i18n'
 import { contextText, fullestFirst, share, shortName } from './rank'
 
@@ -12,6 +12,11 @@ const WARNING_SHARE = 0.7
 const DANGER_SHARE = 0.9
 const STATUS_ITEMS = 3
 const TOOLTIP_LIMIT = 256
+// The status bar items' command. Its id predates showing the panel; people's own shortcuts hang on it.
+const SHOW_COMMAND = 'toggle-sidebar'
+// Installed from the repository, or loaded from a folder. Another publisher's plugin may carry the same id.
+const OWN_KEYS = ['ellebam.context-meter', 'local.context-meter']
+const PANEL_ID = 'context-meter'
 
 /**
  * A paired machine's figures come over SSH under its Orca name. Without SSH its agents still show, from Orca's
@@ -60,6 +65,18 @@ export function statusOf(answer: Answer, language: Language = 'en') {
   })
 }
 
+/**
+ * Shows this plugin's panel in the right sidebar. No built-in action does that for a plugin's own panel, only Orca's
+ * command line. It takes the plugin's key, whose publisher depends on where this copy was installed from.
+ */
+async function showPanel(): Promise<void> {
+  const plugins: { pluginKey: string; status: string }[] = (await orcaCli(['plugin', 'list']))?.plugins ?? []
+  const own = plugins.find(({ pluginKey, status }) => OWN_KEYS.includes(pluginKey) && status === 'running')
+  if (!own || !(await orcaCli(['plugin', 'open', own.pluginKey, '--panel', PANEL_ID]))) {
+    throw new Error('Orca did not show the Context Meter panel')
+  }
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   // One scan at a time: the panel and the status bar share each answer.
   let inflight: Promise<Answer> | null = null
@@ -78,6 +95,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await orca.host.call('statusBar.update', { id: `agent-${i + 1}`, icon: 'gauge', ...item } as never)
     }
   }
+  orca.commands.register(SHOW_COMMAND, showPanel)
   orca.panels.handle('meter.read', () => read() as never)
   // Orca keeps this worker running while the plugin is enabled, because it has a status bar item.
   setInterval(() => void refreshStatus().catch(() => {}), REFRESH_MS)

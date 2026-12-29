@@ -19,7 +19,8 @@ const FIRST_LINE_LIMIT = 1 << 20
 // Where each platform's Orca keeps its command line. On Linux `orca` is the GNOME screen reader.
 const ORCA_CLI = {
   darwin: ['/Applications/Orca.app/Contents/Resources/bin/orca', join(homedir(), 'Applications/Orca.app/Contents/Resources/bin/orca')],
-  linux: ['/usr/bin/orca-ide', '/usr/local/bin/orca-ide']
+  // Orca's settings register the command line in the home folder, the only place an AppImage has it.
+  linux: ['/usr/bin/orca-ide', '/usr/local/bin/orca-ide', join(homedir(), '.local/bin/orca-ide')]
 }
 // Never prompt, never trust a new host key, never forward anything. Keys come from the user's file.
 const SSH_OPTIONS = [
@@ -338,10 +339,12 @@ function withWindow(s) {
 }
 
 /** Runs Orca's command line on this machine and answers its `result`, or null when it cannot. */
-async function orca(args) {
+export async function orca(args) {
   const cli = (ORCA_CLI[process.platform] ?? []).find((path) => existsSync(path))
   if (!cli) return null
   const env = { ...process.env }
+  // A preset target would answer for a paired machine. A caller that wants one passes `--environment`.
+  for (const name of ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']) delete env[name]
   if (process.platform === 'linux' && !env.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR = `/run/user/${process.getuid()}`
   const { code, stdout } = await run(cli, [...args, '--json'], { env, deadlineMs: ORCA_DEADLINE_MS })
   if (code !== 0) return null
