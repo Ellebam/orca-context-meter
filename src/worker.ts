@@ -14,7 +14,8 @@ const STATUS_ITEMS = 3
 const TOOLTIP_LIMIT = 256
 // The status bar items' command. Its id predates showing the panel; people's own shortcuts hang on it.
 const SHOW_COMMAND = 'toggle-sidebar'
-const PLUGIN_ID = 'context-meter'
+// Installed from the repository, or loaded from a folder. Another publisher's plugin may carry the same id.
+const OWN_KEYS = ['ellebam.context-meter', 'local.context-meter']
 const PANEL_ID = 'context-meter'
 
 /**
@@ -70,7 +71,7 @@ export function statusOf(answer: Answer, language: Language = 'en') {
  */
 async function showPanel(): Promise<void> {
   const plugins: { pluginKey: string; status: string }[] = (await orcaCli(['plugin', 'list']))?.plugins ?? []
-  const own = plugins.find(({ pluginKey, status }) => pluginKey.endsWith(`.${PLUGIN_ID}`) && status === 'running')
+  const own = plugins.find(({ pluginKey, status }) => OWN_KEYS.includes(pluginKey) && status === 'running')
   if (!own || !(await orcaCli(['plugin', 'open', own.pluginKey, '--panel', PANEL_ID]))) {
     throw new Error('Orca did not show the Context Meter panel')
   }

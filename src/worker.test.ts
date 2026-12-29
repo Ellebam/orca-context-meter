@@ -69,19 +69,24 @@ test('the status bar speaks the chosen language, with its own number format', ()
   })
 })
 
-test('pressing any status bar item asks Orca to show the Context Meter panel, under the key this copy is installed as', async () => {
+test('pressing any status bar item asks Orca to show the Context Meter panel, under its own key and in this Orca', async () => {
   // Stands in for Orca's command line, which a test machine may not have.
   let plugins = [
-    { pluginKey: 'acme.other', status: 'running' },
+    { pluginKey: 'acme.context-meter', status: 'running' },
     { pluginKey: 'local.context-meter', status: 'disabled' },
     { pluginKey: 'ellebam.context-meter', status: 'running' }
   ]
   let opens = true
   const opened: string[] = []
+  // Each of these sends Orca's command line to a paired machine.
+  const targets = ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']
+  const before = targets.map((name) => process.env[name])
+  for (const name of targets) process.env[name] = 'elsewhere'
   const { spawn } = childProcess
   mock.method(fs, 'existsSync', () => true)
-  mock.method(childProcess, 'spawn', (_cli: string, args: string[], options: object) => {
+  mock.method(childProcess, 'spawn', (_cli: string, args: string[], options: { env: Record<string, string> }) => {
     const line = args.join(' ')
+    if (line.startsWith('plugin ')) assert.deepEqual(targets.filter((name) => name in options.env), [])
     const opening = line.startsWith('plugin open ')
     if (opening) opened.push(line)
     const answer = JSON.stringify({ ok: true, result: line === 'plugin list --json' ? { plugins } : {} })
@@ -108,5 +113,6 @@ test('pressing any status bar item asks Orca to show the Context Meter panel, un
   } finally {
     mock.restoreAll()
     syncBuiltinESMExports()
+    targets.forEach((name, i) => before[i] === undefined ? delete process.env[name] : (process.env[name] = before[i]))
   }
 })

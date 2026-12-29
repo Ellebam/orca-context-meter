@@ -298,6 +298,8 @@ export async function orca(args) {
   const cli = (ORCA_CLI[process.platform] ?? []).find((path) => existsSync(path))
   if (!cli) return null
   const env = { ...process.env }
+  // A preset target would answer for a paired machine. A caller that wants one passes `--environment`.
+  for (const name of ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']) delete env[name]
   if (process.platform === 'linux' && !env.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR = `/run/user/${process.getuid()}`
   const { code, stdout } = await run(cli, [...args, '--json'], { env, deadlineMs: ORCA_DEADLINE_MS })
   if (code !== 0) return null
