@@ -411,7 +411,7 @@ test('a Hermes pane finds its session through a symlink past newer crons and one
 
 test('the command line refuses an endless window and reads a Hermes root that looks like an option as a path', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'context-meter-cwd-'))
-  hermesHome([{ id: 'dashed' }], [{ session_id: 'dashed', content: 'x'.repeat(400) }], { root: join(cwd, '-store') })
+  hermesHome([{ id: 'dashed', last_activity_at: Date.now() / 1000 }], [{ session_id: 'dashed', content: 'x'.repeat(400) }], { root: join(cwd, '-store') })
   const reader = (...args: string[]) => spawnSync(process.execPath, [READER, '--json', ...args], { encoding: 'utf8', cwd })
   const endless = reader('--since', 'Infinity')
   assert.deepEqual([endless.status, endless.stderr], [2, 'reader: --since needs a positive number of seconds\n'])
