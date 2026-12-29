@@ -19,7 +19,8 @@ const FIRST_LINE_LIMIT = 1 << 20
 // Where each platform's Orca keeps its command line. On Linux `orca` is the GNOME screen reader.
 const ORCA_CLI = {
   darwin: ['/Applications/Orca.app/Contents/Resources/bin/orca', join(homedir(), 'Applications/Orca.app/Contents/Resources/bin/orca')],
-  linux: ['/usr/bin/orca-ide', '/usr/local/bin/orca-ide']
+  // Orca's settings register the command line in the home folder, the only place an AppImage has it.
+  linux: ['/usr/bin/orca-ide', '/usr/local/bin/orca-ide', join(homedir(), '.local/bin/orca-ide')]
 }
 // Never prompt, never trust a new host key, never forward anything. Keys come from the user's file.
 const SSH_OPTIONS = [

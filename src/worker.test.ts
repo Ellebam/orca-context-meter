@@ -2,6 +2,7 @@
 import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
+import { homedir } from 'node:os'
 import { mock } from 'node:test'
 import { assert, mountWorker, test } from 'orca/testing'
 import manifest from '../orca-plugin.json' with { type: 'json' }
@@ -83,7 +84,8 @@ test('pressing any status bar item asks Orca to show the Context Meter panel, un
   const before = targets.map((name) => process.env[name])
   for (const name of targets) process.env[name] = 'elsewhere'
   const { spawn } = childProcess
-  mock.method(fs, 'existsSync', () => true)
+  // Only the command line in the home folder exists, as with an AppImage.
+  mock.method(fs, 'existsSync', (path: string) => path.startsWith(homedir()))
   mock.method(childProcess, 'spawn', (_cli: string, args: string[], options: { env: Record<string, string> }) => {
     const line = args.join(' ')
     if (line.startsWith('plugin ')) assert.deepEqual(targets.filter((name) => name in options.env), [])
