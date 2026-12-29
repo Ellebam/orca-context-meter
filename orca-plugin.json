@@ -35,8 +35,7 @@
     "commands": [
       {
         "id": "toggle-sidebar",
-        "title": "Context Meter: Show or hide the right sidebar",
-        "action": "sidebar.right.toggle"
+        "title": "Context Meter: Show the panel in the right sidebar"
       }
     ],
     "statusBarItems": [

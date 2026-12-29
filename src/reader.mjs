@@ -294,7 +294,7 @@ function withWindow(s) {
 }
 
 /** Runs Orca's command line on this machine and answers its `result`, or null when it cannot. */
-async function orca(args) {
+export async function orca(args) {
   const cli = (ORCA_CLI[process.platform] ?? []).find((path) => existsSync(path))
   if (!cli) return null
   const env = { ...process.env }

@@ -12,7 +12,7 @@ An [Orca](https://onorca.dev) plugin that shows live context usage and compactio
 
 - **One row per open agent pane.** Every live agent pane in Orca's sidebar, working or idle and dispatched worker panes included, appears in the right sidebar panel with its context share, token count in brackets (`51% (512k)`), and compaction count beside it.
 - **Fullest first.** Rows sort by context share descending, then by more compactions on a tie, then by more tokens. Agents with an unknown share stay at the bottom.
-- **Always visible in the status bar.** Orca's status bar shows the three fullest agents, such as `73% infra-31`, turning yellow at 70% and red at 90%. Hover any entry for the full ranking (up to Orca's 256-character tooltip limit) and click to toggle the right sidebar.
+- **Always visible in the status bar.** Orca's status bar shows the three fullest agents, such as `73% infra-31`, turning yellow at 70% and red at 90%. Hover any entry for the full ranking (up to Orca's 256-character tooltip limit) and click to show the Context Meter panel in the right sidebar, whatever was open there.
 - **Read-only and zero setup.** While enabled, the plugin refreshes once a minute and reads only appended log bytes after the first pass. It stores nothing, keeps message text inside the parser, and leaves cumulative token totals to Orca's usage view.
 
 ## Supported agents

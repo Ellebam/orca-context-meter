@@ -1,5 +1,11 @@
 // `orca plugin test .` runs this in Node.
-import { assert, test } from 'orca/testing'
+import childProcess from 'node:child_process'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { mock } from 'node:test'
+import { assert, mountWorker, test } from 'orca/testing'
+import manifest from '../orca-plugin.json' with { type: 'json' }
+import * as worker from './worker'
 import { statusOf } from './worker'
 
 function session(name: string, current: number, window: number | null, count: number) {
@@ -61,4 +67,46 @@ test('the status bar speaks the chosen language, with its own number format', ()
     tooltip: 'Context Meter：没有活动的智能体',
     visible: true
   })
+})
+
+test('pressing any status bar item asks Orca to show the Context Meter panel, under the key this copy is installed as', async () => {
+  // Stands in for Orca's command line, which a test machine may not have.
+  let plugins = [
+    { pluginKey: 'acme.other', status: 'running' },
+    { pluginKey: 'local.context-meter', status: 'disabled' },
+    { pluginKey: 'ellebam.context-meter', status: 'running' }
+  ]
+  let opens = true
+  const opened: string[] = []
+  const { spawn } = childProcess
+  mock.method(fs, 'existsSync', () => true)
+  mock.method(childProcess, 'spawn', (_cli: string, args: string[], options: object) => {
+    const line = args.join(' ')
+    const opening = line.startsWith('plugin open ')
+    if (opening) opened.push(line)
+    const answer = JSON.stringify({ ok: true, result: line === 'plugin list --json' ? { plugins } : {} })
+    return spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(answer)}); process.exitCode = ${opening && !opens ? 1 : 0}`], options)
+  })
+  // The refresh timer would keep this test's process alive.
+  mock.method(globalThis, 'setInterval', () => 0)
+  syncBuiltinESMExports()
+  try {
+    const mounted = await mountWorker(worker)
+    const pressed = [...new Set(manifest.contributes.statusBarItems.map((item) => item.command))]
+    for (const id of pressed) {
+      const command = manifest.contributes.commands.find((entry) => entry.id === id)
+      assert.ok(command && !('action' in command), 'Orca runs a built-in action itself and never asks the worker')
+      assert.equal(await mounted.command(id), undefined, 'Orca would show a returned value')
+    }
+    assert.deepEqual(opened, ['plugin open ellebam.context-meter --panel context-meter --json'])
+    opens = false
+    await assert.rejects(mounted.command(pressed[0]), /did not show/)
+    plugins = plugins.slice(0, 2)
+    await assert.rejects(mounted.command(pressed[0]), /did not show/)
+    assert.equal(opened.length, 2, 'a copy that is not running is never opened')
+    await mounted.deactivate()
+  } finally {
+    mock.restoreAll()
+    syncBuiltinESMExports()
+  }
 })
