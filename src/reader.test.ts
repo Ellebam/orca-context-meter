@@ -206,6 +206,7 @@ test('a Claude pane finds its log by its last prompt, else its last reply, then 
     asked: [typed('start slowly'), waiting('and the well'), typed('and the well'), typed('then rest'), answered(15)],
     command: [typed('start'), typed('<command-message>greet</command-message>\n<command-name>/greet</command-name>\n<command-args>my friend</command-args>'), answered(3)],
     worker: [typed(brief('task_b')), answered(4)],
+    header: [typed('You are working inside Orca, a multi-agent IDE. '.repeat(50000)), answered(16)],
     long: [typed(`${'word '.repeat(100)}end`), answered(5)],
     replied: [typed('first'), answered(6, 'The roof\n\nis dry')],
     red: [typed('continue'), titled('Red'), answered(7)],
@@ -224,6 +225,7 @@ test('a Claude pane finds its log by its last prompt, else its last reply, then 
   assert.deepEqual(await figure({ prompt: 'and the well' }), [null], 'a prompt that is no longer the last')
   assert.deepEqual(await figure({ prompt: '/greet my friend' }), [3], 'a slash command')
   assert.deepEqual(await figure({ prompt: 'You are working inside Orca, a multi-agent IDE. Your task ID is: task_b === TASK === Build it' }), [4], 'a dispatched worker')
+  assert.deepEqual(await figure({ prompt: 'You are working inside Orca, a multi-agent IDE. '.repeat(4) }), [16], 'a brief without a task ID')
   assert.deepEqual(await figure({ prompt: 'word '.repeat(40) }), [5], "Orca's cut at 200 characters")
   assert.deepEqual(await figure({ prompt: '', reply: 'The roof\n\nis dry' }), [6], 'no prompt known')
   assert.deepEqual(await figure({ prompt: 'continue', title: 'Red' }), [7], 'the title decides between equal prompts')
@@ -233,6 +235,7 @@ test('a Claude pane finds its log by its last prompt, else its last reply, then 
   assert.deepEqual(await figure({ prompt: 'again', title: 'Twin' }), [null], 'equal prompts and equal titles')
   assert.deepEqual(await figure({ prompt: 'retry' }), [null], 'equal prompts and no title to decide')
   assert.deepEqual(await figure({ prompt: 'again', title: 'Twin', since: writtenAt('twinB') }), [10], 'the same prompt and title in a session closed just before')
+  assert.deepEqual(await figure({ prompt: 'continue', title: 'Red', since: writtenAt('red') + 3000 }), [7], 'an approved tool still runs, so the log is a little older, and a newer session has the same prompt')
   assert.deepEqual(await figure({ prompt: '', title: 'Red' }), [null], 'a title alone')
   assert.deepEqual(await figure({ prompt: 'stop', since: writtenAt('worker') }), [null], 'a log older than the last change of the pane')
   assert.deepEqual(await figure({}), [null], 'a pane that Orca knows nothing about yet')

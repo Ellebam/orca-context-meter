@@ -35,8 +35,10 @@ const CLAUDE_SHORT = 200000
 const CLAUDE_HINTS = ['"usage"', 'compact_boundary', '"human"', '"queue-operation"', '"ai-title"', '"custom-title"']
 // Below the 200 characters after which Orca cuts a prompt, so both sides compare the same start.
 const CLUE_CHARS = 160
-// A log can be a little older than its pane's state, such as when a permission request comes late.
-const CLAUDE_SLACK_MS = 60000
+// Holds Orca's task ID and the tags of a slash command. A longer message is not searched further.
+const CLUE_SCAN_CHARS = 5000
+// A log can be a little older than its pane's state, such as while a tool runs that the user just allowed.
+const CLAUDE_SLACK_MS = 5000
 const CODEX_HINTS = ['"token_count"', '"compacted"', '"session_meta"', '"turn_context"']
 // Rough characters per token for the estimated size of a conversation; the source says `estimate`.
 const HERMES_CHARS_PER_TOKEN = 4
@@ -95,6 +97,7 @@ function where(session, cwd, branch) {
 function clue(content) {
   let text = Array.isArray(content) ? content.map((block) => (block?.type === 'text' ? block.text : '')).join('\n') : content
   if (typeof text !== 'string') return ''
+  text = text.slice(0, CLUE_SCAN_CHARS)
   // Orca shortens the brief of a dispatched worker but keeps its task ID.
   const task = /You are working inside Orca, a multi-agent IDE\.[^]*?Your task ID is:\s*(\S+)/.exec(text)
   if (task) return task[1]
@@ -345,7 +348,7 @@ async function orca(args) {
 
 /**
  * The agents of Orca's sidebar: each live pane of a supported client, with its workspace's name and what Orca last saw
- * in it, which finds a Claude pane's log and stays inside this file. Orca lists subagents
+ * in it, which finds a Claude pane's log and never reaches an answer. Orca lists subagents
  * inside their parent's row, and `parentPaneKey` only names the coordinator that dispatched a pane, so it filters nothing.
  * Null without a worktree list, because then Orca listed nothing.
  */
@@ -655,9 +658,9 @@ async function agyLogs(root) {
 }
 
 /**
- * The log of a Claude pane: the one in its folder that holds the last prompt Orca saw there, else the last reply. Its
- * time and then its title only decide between several, because a tab can be renamed and a name used again. Null when that
- * leaves none or more than one, so a pane never shows another session's figures.
+ * The log of a Claude pane: the one in its folder that holds the last prompt Orca saw there, else the last reply. The
+ * title only decides between several, because a tab can be renamed and a name used again. Null when that leaves none or
+ * more than one, so a pane never shows another session's figures.
  */
 async function claudeLog(path, seen = {}, root, deadline) {
   // Claude Code keeps one folder per launch folder, named with every other character as `-`.
@@ -673,10 +676,9 @@ async function claudeLog(path, seen = {}, root, deadline) {
   }
   const [prompt, reply] = [clue(seen.prompt), clue(seen.reply)]
   const prompted = logs.filter((log) => prompt && [log.prompt, log.waiting].includes(prompt))
-  let found = prompted.length ? prompted : logs.filter((log) => reply && log.reply === reply)
-  if (found.length > 1) found = found.filter((log) => !(log.info.mtimeMs < seen.since))
-  if (found.length > 1) found = found.filter((log) => seen.title && (log.userTitle ?? log.madeTitle) === seen.title)
-  return found.length === 1 ? found[0] : null
+  const found = prompted.length ? prompted : logs.filter((log) => reply && log.reply === reply)
+  const own = found.length > 1 ? found.filter((log) => seen.title && (log.userTitle ?? log.madeTitle) === seen.title) : found
+  return own.length === 1 ? own[0] : null
 }
 
 /** For each live agent, the log of its session, or none yet: a Claude pane's own, else the client's newest in the worktree. */
